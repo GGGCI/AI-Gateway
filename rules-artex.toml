@@ -1,0 +1,17 @@
+# Artex 用的 filter。存檔後下一個 request 就生效。寫法說明在 rules.toml 開頭。
+
+# 網域和 URL 主機名換成 sXXXXXX.tXXXXXX.masked 這種代號,執行 tool 前還原。
+# IP、路徑、參數不動。allow 裡的網域(含子網域)照原樣送。
+[[rule]]
+name = "HOST"
+label = "網域"
+action = "mask"
+detector = "hosts"
+allow = ["example.com", "github.com", "githubusercontent.com", "w3.org", "schema.org", "owasp.org", "mitre.org", "nist.gov", "cve.org"]
+
+# 公司、品牌、系統名稱:網頁標題和內文會出現,上面的規則抓不到。填好後拿掉註解。
+# [[rule]]
+# name = "ORG"
+# label = "公司名稱"
+# action = "mask"
+# terms = ["某某銀行", "somebank"]

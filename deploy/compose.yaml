@@ -1,0 +1,156 @@
+# 用 ./up.sh 啟動,不要直接 docker compose up(設定檔由 up.sh 產生)。
+#
+#   artex(共用 guard 的網路)──> filter ──> agentgateway ──> 雲端 GPU
+#                             ├──> postgres
+#                             ├──> dns(只處理目標網域)
+#                             └──> 測試目標(只有 targets.txt 裡的)
+#
+# Artex 會用 root 執行模型給的指令,所以不能靠它自己的設定把關:
+# - guard 的防火牆讓它連不到 GPU 和其他 LLM。它沒有 NET_ADMIN,改不了規則。
+# - pg/init.sh 讓它不能把 LLM 位址改到別處。
+name: artex-gateway
+
+x-locked: &locked
+  user: "${HOST_UID}:${HOST_GID}"
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging: &logging
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD}
+      ARTEX_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      FILTER_URL: http://172.31.253.11:8080/v1
+    volumes: ["pgdata:/var/lib/postgresql/data", "./pg/init.sh:/docker-entrypoint-initdb.d/init.sh:ro"]
+    networks: {db: {ipv4_address: 172.31.253.19}}
+    healthcheck:
+      # 用網路位址檢查:第一次初始化期間只聽本機 socket,那時還不能用
+      test: ["CMD-SHELL", "pg_isready -h 172.31.253.19 -U artex -d artex"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+    logging: *logging
+
+  agentgateway:
+    <<: *locked
+    image: artex-gateway/agentgateway:local
+    build: {context: .., dockerfile: deploy/agentgateway.Dockerfile}
+    volumes:
+      - ./run/agentgateway.yaml:/etc/agentgateway.yaml:ro
+      - ./run/agentgateway:/data
+    networks: [gpu, gpu-out]
+    ports: ["127.0.0.1:15000:15000"]
+
+  filter:
+    <<: *locked
+    image: artex-gateway/filter:local
+    build: {context: .., dockerfile: deploy/filter.Dockerfile}
+    environment: {GATEWAY_CONFIG: /conf/config.toml, GATEWAY_RULES: /rules/rules-artex.toml, GATEWAY_TARGETS: /net/net.json}
+    volumes:
+      - ./run/filter:/conf
+      # 掛整個資料夾:編輯器存檔會換掉檔案,只掛單一檔案的話容器看不到新內容
+      - ./rules:/rules:ro
+      - ./run/net:/net:ro
+    networks: {llm: {ipv4_address: 172.31.253.11}, gpu: {}, ui: {}}
+    ports: ["127.0.0.1:8081:8081"]
+    depends_on: [agentgateway]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  guard:
+    <<: *locked
+    image: artex-gateway/guard:local
+    build: {context: net, dockerfile: ../guard.Dockerfile}
+    user: "0:0"
+    cap_add: [NET_ADMIN]   # 只作用在這個容器自己的網路,碰不到主機
+    restart: "no"          # 重啟後 artex 會留在舊的網路裡,所以一律由 up.sh 依序啟動
+    volumes: ["./net:/app:ro", "./run/net:/net:ro"]
+    networks: [llm, db, target]
+    dns: [172.31.253.10]
+    ports: ["127.0.0.1:8787:8787", "127.0.0.1:8788:8788"]
+    healthcheck:
+      test: ["CMD", "test", "-e", "/tmp/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  dns:
+    <<: *locked
+    image: artex-gateway/filter:local
+    command: ["python", "/app/dns.py"]
+    volumes: ["./net:/app:ro", "./run/net:/net:ro"]
+    networks: {llm: {ipv4_address: 172.31.253.10}, ui: {}}
+
+  artex:
+    image: artex-gateway/artex:local
+    network_mode: "service:guard"
+    cap_drop: [NET_RAW]    # 有這個權限就能自己組封包,繞過 guard
+    entrypoint: ["python3", "/entry.py"]
+    command: ["-addr", ":8787", "-proxy", ":8788"]
+    environment:
+      ARTEX_PG_DSN: postgres://artex:${POSTGRES_PASSWORD}@172.31.253.19:5432/artex?sslmode=disable
+      # 寫 IP 而不是名稱,改 /etc/hosts 才沒有作用
+      ARTEX_LLM_PROVIDER: openai
+      ARTEX_LLM_BASE_URL: http://172.31.253.11:8080/v1
+      # 在 Artex 的「LLM 配置」頁存過設定後,模型名稱改用那邊的
+      ARTEX_LLM_MODEL: ${GPU_MODEL}
+      OPENAI_API_KEY: ${ARTEX_KEY}
+      NMAP_UNPRIVILEGED: "1"
+    volumes: ["artex-data:/app/data", "artex-skills:/app/skills", "./net/entry.py:/entry.py:ro"]
+    depends_on:
+      guard: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+      filter: {condition: service_healthy}
+    restart: "no"
+    logging: *logging
+
+  # up.sh 啟動 Artex 前,用它從同樣的網路位置試連
+  probe:
+    <<: *locked
+    image: artex-gateway/filter:local
+    profiles: [probe]
+    restart: "no"
+    network_mode: "service:guard"
+    command: ["python", "/app/probe.py"]
+    environment: {PROBE: "${PROBE:-}"}
+    volumes: ["./net:/app:ro"]
+
+  # 沒有真 GPU 時用。.env 的 GPU_BASE_URL 指到它才會啟動
+  mock-gpu:
+    <<: *locked
+    image: artex-gateway/filter:local
+    profiles: [mock]
+    command: ["python", "-m", "uvicorn", "mock_gpu:app", "--host", "0.0.0.0", "--port", "9000"]
+    networks: [gpu]
+
+# isolated:這些網路在主機上沒有位址,容器沒辦法從這裡連到主機
+x-internal: &internal
+  internal: true
+  driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}
+
+networks:
+  llm:
+    <<: *internal
+    ipam: {config: [{subnet: 172.31.253.0/28, ip_range: 172.31.253.0/29}]}
+  db:
+    <<: *internal
+    ipam: {config: [{subnet: 172.31.253.16/28, ip_range: 172.31.253.24/29}]}
+  gpu: *internal
+  ui: {}
+  gpu-out: {}
+  target: {}
+
+volumes:
+  pgdata:
+  artex-data:
+  artex-skills:

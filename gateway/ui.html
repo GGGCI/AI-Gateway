@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gateway log</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f5f6f4, #171a19); --panel: light-dark(#fff, #1f2322);
+  --line: light-dark(#d9ddd8, #353b39); --text: light-dark(#1c2321, #e4e8e5);
+  --dim: light-dark(#5d6864, #98a39e); --accent: light-dark(#0b6b57, #5cc7ab);
+  --mask-bg: light-dark(#d3ede5, #1d4a3f); --mask: light-dark(#07523f, #a5ecd6);
+  --bad-bg: light-dark(#fbdcd6, #5a241c); --bad: light-dark(#97261a, #ffb5a8);
+  --warn-bg: light-dark(#fbeac2, #4d3b10); --warn: light-dark(#6f4d00, #f5d27c);
+  --mono: ui-monospace, "Cascadia Mono", "Noto Sans Mono CJK TC", Menlo, monospace;
+}
+* { box-sizing: border-box }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+  font: 14px/1.55 system-ui, "Noto Sans TC", "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", sans-serif }
+[hidden] { display: none !important }
+button, input, select, textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 5px 10px }
+button { cursor: pointer }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+header { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line) }
+header .up { color: var(--dim); margin-left: auto; font-family: var(--mono); font-size: 12px }
+[role=tab] { border-color: transparent }
+[role=tab][aria-selected=true] { background: var(--mask-bg); color: var(--mask); font-weight: 600 }
+.alert { background: var(--bad-bg); color: var(--bad); padding: 8px 16px; overflow-wrap: anywhere }
+main { flex: 1; min-height: 0 }
+#logs { display: grid; grid-template-columns: minmax(290px, 380px) 1fr; height: 100% }
+#side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line) }
+.filters { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line) }
+.filters input { grid-column: 1 / -1 } .filters > * { min-width: 0 }
+#list { overflow: auto; flex: 1 }
+.row { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 9px 12px; background: none }
+.row:hover { background: var(--panel) }
+.row[aria-current=true] { background: var(--panel); box-shadow: inset 3px 0 var(--accent) }
+.line { display: flex; gap: 8px; align-items: baseline } .line .r { margin-left: auto }
+.num { font-variant-numeric: tabular-nums } .dim { color: var(--dim); font-size: 12px }
+.tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px }
+.tag { font-size: 12px; padding: 0 6px; border-radius: 4px; background: var(--mask-bg); color: var(--mask) }
+.tag.block, .tag.error { background: var(--bad-bg); color: var(--bad) }
+.tag.observe, .tag.pending, .tag.aborted { background: var(--warn-bg); color: var(--warn) }
+#detail { overflow: auto; padding: 16px 22px 40px; min-width: 0 }
+#detail > * { max-width: 920px }
+h2 { font-size: 15px; margin: 24px 0 8px } h2:first-child { margin-top: 0 }
+.msg { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; margin: 8px 0; padding: 8px 12px }
+.role { display: flex; color: var(--dim); font-size: 12px; font-weight: 600 }
+.role button { margin-left: auto; font-size: 12px; font-weight: 400; padding: 0 7px }
+pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--mono) }
+mark { background: var(--mask-bg); color: var(--mask); border-radius: 3px; padding: 0 3px }
+mark.block { background: var(--bad-bg); color: var(--bad) } mark.lost { background: var(--warn-bg); color: var(--warn) }
+summary { cursor: pointer; color: var(--dim); padding: 4px 0 }
+.note { padding: 7px 11px; border-radius: 5px; background: var(--warn-bg); color: var(--warn); margin: 8px 0; overflow-wrap: anywhere }
+.note.bad { background: var(--bad-bg); color: var(--bad) }
+.empty { color: var(--dim); padding: 24px 14px }
+#test { height: 100%; overflow: auto; padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-content: start }
+#test > section { min-width: 0 } #input { width: 100%; height: 300px; resize: vertical; font: 13px/1.6 var(--mono) }
+#output { min-height: 300px; margin: 0; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px }
+#rules { grid-column: 1 / -1 } #rules .dim { font-family: var(--mono); overflow-wrap: anywhere }
+@media (max-width: 760px) {
+  body { height: auto; min-height: 100vh } #logs, #test { grid-template-columns: 1fr; height: auto }
+  #side { border-right: 0 } #list { max-height: 45vh; border-bottom: 1px solid var(--line) }
+}
+</style>
+</head>
+<body>
+<header>
+  <strong>Gateway log</strong>
+  <div role="tablist">
+    <button role="tab" id="tab-logs" aria-controls="logs" aria-selected="true">GPU 往來</button>
+    <button role="tab" id="tab-test" aria-controls="test" aria-selected="false">測試 filter</button>
+  </div>
+  <span class="up" id="upstream"></span>
+</header>
+<div class="alert" id="alert" role="alert" hidden></div>
+<main>
+  <div id="logs" role="tabpanel" aria-labelledby="tab-logs">
+    <div id="side">
+      <div class="filters">
+        <input id="q" type="search" placeholder="搜尋內容或 trace ID" aria-label="搜尋內容或 trace ID">
+        <select id="status" aria-label="狀態"></select>
+        <select id="rule" aria-label="命中的規則"></select>
+      </div>
+      <div id="list"></div>
+    </div>
+    <div id="detail"><p class="empty">選一筆紀錄,看實際送到 GPU 的內容和回覆。</p></div>
+  </div>
+  <div id="test" role="tabpanel" aria-labelledby="tab-test" hidden>
+    <section><h2><label for="input">原文(不會寫進 log)</label></h2><textarea id="input" spellcheck="false" placeholder="貼上要測的文字"></textarea></section>
+    <section><h2>GPU 會看到的內容</h2><pre id="output" aria-live="polite"></pre><div class="tags" id="testhits"></div></section>
+    <section id="rules"></section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const STATUS = { ok: '完成', pending: '進行中', blocked: '已擋下', error: '錯誤', aborted: '中斷' }
+const ACTION = { mask: '換代號', block: '擋下', observe: '只記錄' }
+let current = null, currentState = '', labels = {}, listKey = '', ruleKey = ''
+
+function el(tag, cls, ...kids) {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  e.append(...kids.filter(k => k != null))
+  return e
+}
+async function api(path, opt) {
+  const r = await fetch(path, opt)
+  if (!r.ok) throw new Error(r.status === 401 ? '登入失效,請用啟動時印出的網址重新開啟。' : 'HTTP ' + r.status)
+  return r.json()
+}
+function alertText(id, text) {
+  alerts[id] = text
+  const all = Object.values(alerts).filter(Boolean)
+  $('alert').hidden = !all.length
+  $('alert').textContent = all.join(' ')
+}
+const alerts = {}
+
+function marked(text, lost = []) {
+  const pre = el('pre')
+  for (const part of String(text).split(/(<[A-Z][A-Z0-9_]*_\d+>|\[BLOCKED:[A-Z0-9_]+\]|\b(?:[\w-]+\.)*t[b-z2-9]{6}\.masked\b)/i)) {
+    const m = part.match(/^<([A-Z][A-Z0-9_]*)_\d+>$/), b = part.match(/^\[BLOCKED:(\w+)\]$/)
+    if (/\.masked$/i.test(part)) { const e = el('mark', lost.includes(part) ? 'lost' : '', part); e.title = '網域'; pre.append(e); continue }
+    if (!m && !b) { pre.append(part); continue }
+    const e = el('mark', b ? 'block' : lost.includes(part) ? 'lost' : '', part)
+    e.title = lost.includes(part) ? '對照表沒有這個代號' : labels[(m || b)[1]] || ''
+    pre.append(e)
+  }
+  return pre
+}
+function hitTags(hits) {
+  const by = {}
+  for (const h of hits || []) {
+    const t = by[h.rule] ??= { label: h.label, action: h.action, keys: new Set(), n: 0 }
+    t.keys.add(h.placeholder); t.n += h.count
+  }
+  return Object.values(by).map(t => {
+    const n = t.action === 'mask' ? t.keys.size : t.n
+    return el('span', 'tag ' + t.action, `${t.label} ${n}` + (t.action === 'observe' ? '(只記錄)' : ''))
+  })
+}
+function contentText(c) {
+  if (c == null) return ''
+  if (typeof c === 'string') return c
+  return Array.isArray(c) ? c.map(p => p.text ?? JSON.stringify(p, null, 2)).join('\n') : JSON.stringify(c, null, 2)
+}
+function message(m, lost) {
+  const text = contentText(m.content), think = m.reasoning_content || m.reasoning
+  const use = el('button', '', '拿去測試')
+  use.onclick = () => { $('input').value = text; show('test'); runTest() }
+  const box = el('div', 'msg', el('div', 'role', m.role + (m.name ? ' · ' + m.name : ''), text ? use : null))
+  if (think) box.append(el('details', '', el('summary', '', '推理過程'), marked(think, lost)))
+  if (text) box.append(marked(text, lost))
+  for (const t of m.tool_calls || []) {
+    let args = t.function?.arguments ?? ''
+    try { args = JSON.stringify(JSON.parse(args), null, 2) } catch {}
+    box.append(el('div', 'dim', 'tool call:' + (t.function?.name ?? '')), marked(args, lost))
+  }
+  return box
+}
+const raw = (title, v) => el('details', '', el('summary', '', title), marked(JSON.stringify(v, null, 2)))
+
+async function refresh() {
+  const p = new URLSearchParams({ q: $('q').value.trim(), status: $('status').value, rule: $('rule').value })
+  try {
+    const rows = await api('/api/logs?' + p)
+    alertText('net', '')
+    renderList(rows)
+    const now = rows.find(r => r.id === current)
+    if (now && now.status !== currentState) open(current)
+  } catch (e) { alertText('net', '更新失敗:' + e.message) }
+}
+function renderList(rows) {
+  const key = JSON.stringify([rows, current])
+  if (key === listKey) return
+  listKey = key
+  const focus = document.activeElement?.dataset?.id
+  const filtered = $('q').value || $('status').value || $('rule').value
+  $('list').replaceChildren(...rows.map(r => {
+    const t = new Date(r.ts * 1000)
+    const day = t.toDateString() === new Date().toDateString() ? '' : `${t.getMonth() + 1}/${t.getDate()} `
+    const tag = r.status === 'ok' ? null : el('span', 'tag ' + (r.status === 'blocked' ? 'block' : r.status), STATUS[r.status])
+    const b = el('button', 'row',
+      el('div', 'line', el('span', 'num', day + t.toLocaleTimeString('zh-TW', { hour12: false })), tag,
+        el('span', 'r num dim', r.ms == null ? '' : r.ms + ' ms')),
+      el('div', 'dim', [r.agent, r.model, r.session].filter(Boolean).join(' · ')),
+      el('div', 'tags', ...hitTags(r.hits), r.unrestored?.length ? el('span', 'tag observe', '有代號沒還原') : null))
+    b.dataset.id = r.id
+    b.setAttribute('aria-current', r.id === current)
+    b.onclick = () => open(r.id)
+    return b
+  }))
+  if (!rows.length) $('list').append(el('p', 'empty', filtered ? '沒有符合條件的紀錄。' : '還沒有紀錄。Agent 送出第一個 request 後會出現在這裡。'))
+  if (focus) $('list').querySelector(`[data-id="${focus}"]`)?.focus()
+}
+async function open(id) {
+  const same = id === current
+  current = id
+  let r
+  try { r = await api('/api/logs/' + id) } catch (e) { alertText('net', '讀取失敗:' + e.message); return }
+  if (id !== current) return
+  currentState = r.status
+  const blocked = r.status === 'blocked', lost = r.unrestored || [], msgs = r.request.messages || []
+  const out = [el('h2', '', blocked ? '擋下的 request(沒有送到 GPU)' : '送到 GPU')]
+  out.push(el('div', 'dim num', [new Date(r.ts * 1000).toLocaleDateString('zh-TW') + ' ' + new Date(r.ts * 1000).toLocaleTimeString('zh-TW', { hour12: false }), r.http && 'HTTP ' + r.http,
+    r.ttft_ms != null && `首字 ${r.ttft_ms} ms`, r.ms != null && `總共 ${r.ms} ms`, 'trace ' + r.id].filter(Boolean).join(' · ')))
+  if (r.hits?.length) out.push(el('div', 'tags', ...hitTags(r.hits)))
+  if (r.error) out.push(el('div', 'note bad', r.error))
+  // 先前的對話收起來,只展開這一輪新增的
+  let cut = msgs.findLastIndex(m => m.role === 'assistant') + 1
+  if (cut >= msgs.length) cut = 0
+  if (cut) out.push(el('details', '', el('summary', '', `先前的 ${cut} 則訊息`), ...msgs.slice(0, cut).map(m => message(m))))
+  out.push(...msgs.slice(cut).map(m => message(m)), raw('完整 request JSON', r.request))
+  if (!blocked) {
+    out.push(el('h2', '', 'GPU 回覆(還原代號前)'))
+    if (lost.length) out.push(el('div', 'note', `模型寫出對照表沒有的代號,agent 會看到原樣:${lost.join('、')}`))
+    if (r.response) out.push(...(r.response.choices || []).map(c => message(c.message || {}, lost)), raw('完整回覆 JSON', r.response))
+    else out.push(el('p', 'dim', r.status === 'pending' ? '等待回覆中…' : '沒有收到回覆。'))
+  }
+  const top = $('detail').scrollTop
+  $('detail').replaceChildren(...out)
+  $('detail').scrollTop = same ? top : 0
+  document.querySelectorAll('.row').forEach(b => b.setAttribute('aria-current', b.dataset.id === current))
+}
+
+async function loadRules() {
+  try {
+    const d = await api('/api/rules')
+    $('upstream').textContent = 'GPU:' + d.upstream
+    alertText('rules', d.error ? '規則檔有錯,目前沿用上一版:' + d.error : '')
+    const key = JSON.stringify(d)
+    if (key === ruleKey) return
+    ruleKey = key
+    labels = Object.fromEntries(d.rules.map(r => [r.name, r.label]))
+    const keep = $('rule').value
+    $('rule').replaceChildren(new Option('所有規則', ''), ...d.rules.map(r => new Option(r.label, r.name)))
+    $('rule').value = labels[keep] ? keep : ''
+    $('rules').replaceChildren(el('h2', '', '目前的規則'),
+      el('div', 'tags', ...d.rules.map(r => el('span', 'tag ' + r.action, `${r.label}:${ACTION[r.action]}`))),
+      el('p', 'dim', '編輯 ' + d.path + ',存檔就生效'))
+    if ($('input').value) runTest()
+  } catch (e) { alertText('net', '更新失敗:' + e.message) }
+}
+let seq = 0
+async function runTest() {
+  const n = ++seq
+  try {
+    const d = await api('/api/test', { method: 'POST', body: JSON.stringify({ text: $('input').value }) })
+    if (n !== seq) return
+    const pre = marked(d.output)
+    $('output').replaceChildren(...pre.childNodes)
+    $('testhits').replaceChildren(...hitTags(d.hits),
+      ...(d.blocked ? [el('span', 'tag block', '整個 request 會被擋下')] : []),
+      ...(!d.hits.length && $('input').value ? [el('span', 'dim', '沒有命中任何規則,原文會照送')] : []))
+  } catch (e) { alertText('net', '測試失敗:' + e.message) }
+}
+function show(name) {
+  for (const t of ['logs', 'test']) { $(t).hidden = t !== name; $('tab-' + t).setAttribute('aria-selected', t === name) }
+}
+$('tab-logs').onclick = () => show('logs')
+$('tab-test').onclick = () => show('test')
+$('status').append(new Option('所有狀態', ''), ...Object.entries(STATUS).map(([k, v]) => new Option(v, k)))
+let timer
+$('q').oninput = () => { clearTimeout(timer); timer = setTimeout(refresh, 200) }
+$('status').onchange = $('rule').onchange = refresh
+let typing
+$('input').oninput = () => { clearTimeout(typing); typing = setTimeout(runTest, 200) }
+loadRules().then(refresh)
+setInterval(() => { if (!document.hidden) { refresh(); loadRules() } }, 1500)
+</script>
+</body>
+</html>

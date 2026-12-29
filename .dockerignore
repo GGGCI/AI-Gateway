@@ -1,0 +1,5 @@
+*
+!gateway
+!mock_gpu.py
+!agentgateway/bin/agentgateway
+**/__pycache__

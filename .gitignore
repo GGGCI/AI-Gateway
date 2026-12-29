@@ -1,0 +1,16 @@
+.venv/
+config.toml
+data/
+__pycache__/
+models/
+agentgateway/bin/
+agentgateway/data/
+agentgateway/config.yaml
+deploy/.env
+deploy/run/
+deploy/.build/
+deploy/targets.txt
+deploy/rules/
+*.db
+*.db-*
+.env
