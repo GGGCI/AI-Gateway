@@ -169,7 +169,8 @@ class Rules(unittest.TestCase):
                             ("IDENTIFIED BY 'S3cr3tWinter'", "S3cr3tWinter"), ("net user bob S3cr3tWinter /add", "S3cr3tWinter"),
                             ("nxc smb 10.0.0.1 -u bob -p S3cr3tWinter", "S3cr3tWinter"), ("DefaultPassword    REG_SZ    S3cr3tWinter", "S3cr3tWinter"),
                             ('[{"name":"api_key","value":"0123456789abcdef0123"}]', "0123456789abcdef0123"), ("SECRET_KEY_BASE=0123456789abcdef0123", "0123456789abcdef0123"),
-                            ("rememberMe=0123456789abcdef0123", "0123456789abcdef0123"), ("connect.sid=s%3A0123456789abcdef0123", "s%3A0123456789abcdef0123")):
+                            ("password=App.Winter2025", "App.Winter2025"), ("password: config.Secret99", "config.Secret99"), ("password=test_Zx9cvbn", "test_Zx9cvbn"),
+                            ("IDENTIFIED WITH mysql_native_password BY 'S3cr3tWinter'", "S3cr3tWinter"), ("rememberMe=0123456789abcdef0123", "0123456789abcdef0123"), ("connect.sid=s%3A0123456789abcdef0123", "s%3A0123456789abcdef0123")):
             with self.subTest(text):
                 v = mask(text)[1]
                 self.assertEqual(list(v.rev.values()), [value])
@@ -182,7 +183,8 @@ class Rules(unittest.TestCase):
             self.assertEqual(v.restore(out), text)
 
     def test_more_false_positives(self):
-        for text in ("nuclei -u 10.0.0.1:8080 -t cves", "ffuf -u target:8080/FUZZ", "docker run -u 1000:1000 x", "password = args.password", "password: process.env.DB_PASSWORD",
+        for text in ("SQL injection identified by scanner today", "the -Password parameter is", "nxc smb 10.0.0.1 -u bob -p passwords.txt", "password: settings.DB_PASSWORD",
+                     "password = config.getPassword", "password=self.password)","nuclei -u 10.0.0.1:8080 -t cves", "ffuf -u target:8080/FUZZ", "docker run -u 1000:1000 x", "password = args.password", "password: process.env.DB_PASSWORD",
                      "password: SecretStr", "PASS: test_login", "session: 2026-12-30T09:12:34", "auth: oauth2-client-credentials", "foo@bar.py", "actions/checkout@v4.sh"):
             with self.subTest(text):
                 self.assertEqual(mask(text)[0], text)

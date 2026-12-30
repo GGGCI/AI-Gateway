@@ -96,14 +96,14 @@ pattern = '''(?xi)(?:
 |(?<![A-Z0-9-])(?:-u|--user)[ ]+["']?[^\s:"'/]{1,64}:(?![0-9]{1,5}(?![^\s/"']))
 |\[\+\][ ][^\n]{0,80}?[A-Z0-9_.-]{1,40}\\[A-Z0-9_.$-]{1,40}:
 |authorization\\*["'\x02]?\]?[ \t]{0,20}(?:=>|:=|[:=]|是|為)[ \t]{0,20}basic[ ]+
-|(?<![A-Z0-9-])-Password[ ]+|IDENTIFIED[ ]BY[ ]+|(?<![A-Z])requirepass[ ]+|net[ ]user[ ][^\s/]{1,40}[ ](?=[^\s/]+[ ]/add)
-|(?<![A-Z])(?:hydra|nxc|netexec|crackmapexec|cme|evil-winrm|medusa)[ ][^\n|;]{0,160}?[ ]-(?-i:p)[ ]
+|(?<![A-Z0-9-])-Password[ ]+(?=["']|[^\s]{0,60}[0-9!@#$%&*])|IDENTIFIED[ ](?:WITH[ ][^\s]{1,40}[ ])?BY[ ]+(?:PASSWORD[ ]+)?(?=\\*["'])|(?<![A-Z])requirepass[ ]+|net[ ]user[ ][^\s/]{1,40}[ ](?=[^\s/]+[ ]/add)
+|(?<![A-Z])(?:hydra|nxc|netexec|crackmapexec|cme|evil-winrm|medusa)[ ][^\n|;]{0,160}?[ ]-(?-i:p)[ ](?![^\s]{1,200}\.(?:txt|lst)(?![^\s]))
 |DefaultPassword[ ]+REG_SZ[ ]+
 )(?P<q>\\*["']|\x02)?
 (?!(?:admin|administrator|root|test|guest|user|password|passwd|pass|1234|12345|123456|12345678|123456789|qwerty|changeme
 |null|none|nil|true|false|undefined|string|str|text|required|hidden|value|input|varchar|char|field|files|compat|enter|your|new|old|current
-|incorrect|invalid|wrong|expired|fuzz|fuz2z|secretstr|test_[A-Z0-9_]*)(?![^\s"',;&<>)\\\x02]))
-(?![$<{*(\[%^]|\.{0,2}/|(?:args|self|process|os|config|settings|env|request|req|params|options|opts|cfg|ctx|this|app)\.[A-Z_]|[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_.]*[(\[]|\(|\[))
+|incorrect|invalid|wrong|expired|fuzz|fuz2z|secretstr|(?-i:test_[a-z_]*))(?![^\s"',;&<>)\\\x02]))
+(?![$<{*(\[%^]|\.{0,2}/|(?:args|self|process|os|config|settings|env|request|req|params|options|opts|cfg|ctx|this|app)\.(?-i:env\.[A-Z_]+|[a-z][a-zA-Z_]*|[A-Z_]+)(?:[.(\[][^\s]{0,200})?(?![^\s"',;)\\\x02])|[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_.]*[(\[]|\(|\[))
 (?P<value>(?(q)(?!\s)(?:(?!(?P=q))[^\n]){4,256}(?=(?P=q))|[^\s"',;&<>\\，。；、\x02]{4,128}))'''
 
 # 連線字串和網址裡的密碼:mysql://user:密碼@host。只換密碼,主機照樣看得到
