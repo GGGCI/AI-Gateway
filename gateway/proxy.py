@@ -280,7 +280,11 @@ class Call:
                 return error(422, note, "unresolved_placeholder", self.trace)
         except Rejected as e:
             self.finish("error", e.data, http=e.status, error=str(e))
-            return JSONResponse(self.restore(e.data), e.status, self.headers)
+            try:
+                data = self.restore(e.data)
+            except Exception:
+                data = e.data
+            return JSONResponse(data, e.status, self.headers)
         except (httpx.HTTPError, BadStream, ValueError, KeyError, TypeError, AttributeError) as e:
             msg = str(e) if isinstance(e, BadStream) else upstream_error(e)
             self.finish("error", data, http=502, error=msg)
@@ -350,9 +354,11 @@ class Call:
         return sorted(left | hosts), bool(hosts)
 
     def finish(self, status, response=None, **extra):
-        names = [tc["function"]["name"] for c in (response or {}).get("choices") or []
-                 for tc in (c.get("message") or {}).get("tool_calls") or [] if (tc.get("function") or {}).get("name")] \
-            if isinstance(response, dict) else []
+        try:
+            names = [tc["function"]["name"] for c in response.get("choices") or [] for tc in (c.get("message") or {}).get("tool_calls") or []
+                     if (tc.get("function") or {}).get("name")]
+        except (AttributeError, KeyError, TypeError):  # 沒有回覆,或格式不對
+            names = []
         if self.failed:
             extra["error"] = "。".join(x for x in (self.failed, extra.get("error")) if x)
             response = None

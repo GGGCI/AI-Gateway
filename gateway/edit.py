@@ -117,19 +117,18 @@ def write(path, data):
 
 
 def upgrade(folder, shipped):
-    """換成新版規則,保留頁面上填的清單。規則本身被手動改過就不動,回傳 False。"""
+    """換成新版規則,保留頁面上填的清單。規則本身被手動改過就不動,新版另存成 .new,回傳 False。"""
     path, base = folder / "rules-artex.toml", folder / ".shipped.toml"
     load = lambda p: tomllib.loads(p.read_text("utf-8"))
-    if _custom(_org(load(path))) or _rest(load(path)) != _rest(load(base)):
-        return False
-    old = read(path)
+    clean = base.exists() and not _custom(_org(load(path))) and _rest(load(path)) == _rest(load(base))
+    old = {k: v or [] for k, v in read(path).items()}
     tmp = folder / ".upgrade.toml"
     tmp.write_bytes(shipped.read_bytes())
     new = read(tmp)
     write(tmp, {k: new[k] if new[k] is None or (k != "terms" and not old[k]) else old[k] for k in ("terms", "keep", "allow")}
           | {"version": new["version"]})
-    os.replace(tmp, path)
-    return True
+    os.replace(tmp, path if clean else path.with_name(path.name + ".new"))
+    return clean
 
 
 if __name__ == "__main__":

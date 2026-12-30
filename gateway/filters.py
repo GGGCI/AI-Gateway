@@ -1,4 +1,5 @@
 """規則載入、比對、代號替換與還原。"""
+import bisect
 import html
 import json
 import re
@@ -15,22 +16,43 @@ HALF = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
 PLACEHOLDER = re.compile(r"<[A-Z][A-Z0-9_]*_\d+>")
 # 模型改寫過的代號:URL 編碼、JSON 跳脫、HTML 實體、小寫
 LOOSE = re.compile(r"(<|%3C|(?<!\\)\\++u003c|&lt;)([A-Z][A-Z0-9_]*_\d+)(>|%3E|\\+u003e|&gt;)", re.I)
-# 比對前把顏色碼、\n、%22 這類編碼換成等長的字元,後面的值才認得出開頭。位置不變,原文不動
+# 比對前先解開的寫法:顏色碼、\\n、%22、\\u0022
 CODED = re.compile(r"(?:\x1b|\\(?:x1b|u001b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\u00(?:22|27|3c|3e|3d|26)|(?<![A-Za-z]:)\\[nrt]"
                    r"|%(?:25)?(?:0A|0D|20|22|27|3A|3C|3D|3E|5B|5D|7B|7D)", re.I)
-END = "\x02"  # 標出 JSON 欄位值的頭尾
-
-
-def decode(m):
-    s = m.group().lower()
-    if s[-1:] == "n" and len(s) == 2 or s in ("%0a", "%250a"):
-        return "\n".ljust(len(s))
-    if s[0] == "%" or s.startswith("\\u00") and "[" not in s:
-        return chr(int(s[-2:], 16)).replace("\r", " ").rjust(len(s))
-    return " " * len(s)
 # API 自己的欄位,換掉的話 GPU 會看不懂
 STRUCT = {"role", "type", "id", "tool_call_id", "tool_choice", "finish_reason"}
 CONTEXT_CHARS = 20
+LOGIN = re.compile(r"[A-Za-z0-9_.$-]{1,40}:")
+END = "\x02"  # 標出 JSON 欄位值的頭尾
+# 原文裡的控制字元當成空白,才不會有人塞一個假的 END 讓規則失效。留下 tab、換行和顏色碼的 ESC
+CONTROL = {c: " " for c in range(32) if c not in (9, 10, 13, 27)} | {127: " "}
+
+
+def decode(raw):
+    """解開後的文字,和把其中一段換算回 raw 位置的函式。"""
+    text, at, spans, pos, size = [], [], [], 0, 0
+    for m in CODED.finditer(raw):
+        a, b = m.span()
+        s = m.group().lower()
+        if len(s) == 2 and "[+]" in raw[max(0, a - 120):a] and LOGIN.match(raw, a + 1):
+            continue  # [+] CORP\\nancy:密碼 的 \\n 是帳號開頭,不是換行
+        c = {"n": "\n", "r": " ", "t": "\t"}[s[1]] if len(s) == 2 else " " if "[" in s else chr(int(s[-2:], 16)).replace("\r", " ")
+        text += [raw[pos:a], c]
+        at += [size, size + a - pos]
+        spans += [(pos, 0), (a, b)]  # 原文片段、解開的一個字
+        size += a - pos + 1
+        pos = b
+    if not at:
+        return raw, lambda a, b: (a, b)
+    text.append(raw[pos:])
+    at.append(size)
+    spans.append((pos, 0))
+
+    def one(p):
+        n = bisect.bisect_right(at, p) - 1
+        a, b = spans[n]
+        return (a, b) if b else (a + p - at[n], a + p - at[n] + 1)
+    return "".join(text), lambda a, b: (one(a)[0], one(b - 1)[1])
 
 
 def tw_id(s):
@@ -178,7 +200,7 @@ class Vault:
     def __init__(self, hosts=None):
         self.hosts = HostView(hosts)
         self.fwd, self.rev, self.count = {}, {}, {}
-        self.index = {}  # 規則 -> 長度 -> 開頭幾個字 -> 值
+        self.index = {}  # 規則 -> 開頭長度 -> 開頭幾個字 -> 全長 -> 值
         self.literal = set()  # 原文本來就有、長得像代號的字串
 
     def for_request(self):
@@ -194,10 +216,11 @@ class Vault:
             if size < short:
                 continue
             for i in range(len(text) - size + 1):
-                for v in table.get(text[i:i + size], ()):
+                for n, values in table.get(text[i:i + size], {}).items():
+                    v = text[i:i + n]
                     # 太短的英數字到處都是,不能單獨拿來換。中文姓名三個字就夠特別
-                    if (size >= 12 or not v.isascii()) and text.startswith(v, i):
-                        yield i, i + len(v)
+                    if v in values and (size >= 12 or not v.isascii()):
+                        yield i, i + n
 
     def placeholder(self, name, value, avoid):
         if value not in self.fwd:
@@ -208,7 +231,7 @@ class Vault:
                     break
             self.fwd[value], self.rev[p] = p, value
             v = value.translate(HALF)
-            self.index.setdefault(name, {}).setdefault(min(len(v), 12), {}).setdefault(v[:12], []).append(v)
+            self.index.setdefault(name, {}).setdefault(min(len(v), 12), {}).setdefault(v[:12], {}).setdefault(len(v), set()).add(v)
         return self.fwd[value]
 
     def restore(self, text, in_json=False):
@@ -309,12 +332,13 @@ class Masker:
         """key 是 JSON 欄位名稱,接在前面一起比對,{"密碼": "..."} 才抓得到。"""
         prefix = f"{key}: {END}" if key else ""
         cut = len(prefix)
-        raw = (prefix + text + (END if key else "")).translate(HALF)
-        norm = CODED.sub(decode, raw)
+        name = f"{key}: ".translate(CONTROL) + END if key else ""
+        raw = (name + text.translate(CONTROL) + (END if key else "")).translate(HALF)
+        norm, back = decode(raw)
         spans = []
         for rule in self.rules:
             found = (self.vault.hosts.find(raw, rule.allow, rule.keep, self.names) if rule.hosts
-                     else [(*s, None) for s in rule.find(norm)])
+                     else [(*back(*s), None) for s in rule.find(norm)])
             if (rule.detector or rule.partial) and rule.action == "mask":
                 found += [(*s, None) for s in self.vault.known(rule.name, raw, 2 if rule.detector else 3)]
             for a, b, token in found:
@@ -363,7 +387,8 @@ class Masker:
         if isinstance(v, list):
             return [self._json(x, where, key) for x in v]
         if isinstance(v, dict):
-            new = {self.scan(k, where): self._json(x, where, k) for k, x in v.items()}
+            name = next((v[k] for k in ("name", "key") if isinstance(v.get(k), str)), "")  # {"name": "api_key", "value": "..."}
+            new = {self.scan(k, where): self._json(x, where, name[:100] if k == "value" and name else k) for k, x in v.items()}
             if len(new) != len(v):  # 兩個欄位換完同名(ACME.com、acme.com),改用純文字處理
                 raise ValueError("key collision")
             return new

@@ -93,4 +93,6 @@ class Edit(unittest.IsolatedAsyncioTestCase):
         self.assertIn('label = "Email"', cur.read_text("utf-8"))
         cur.write_text(old.replace("i\\d{5}", "i\\d{6}"), "utf-8")
         self.assertFalse(edit.upgrade(d, new))
+        merged = (d / "rules-artex.toml.new").read_text("utf-8")
+        self.assertIn('label = "Email"', merged)
         self.assertIn("i\\d{6}", cur.read_text("utf-8"))

@@ -161,15 +161,48 @@ class Rules(unittest.TestCase):
           with self.subTest(text[:60]):
             self.assertEqual(mask(text)[0], text)
 
+    def test_stored_value_is_what_was_written(self):
+        for text, value in (("password=%22S3cr3tWinter%22&u=1", "S3cr3tWinter"), ("password=%27S3cr3tWinter%27", "S3cr3tWinter"),
+                            ("password=%2522S3cr3tWinter%2522", "S3cr3tWinter"), ("\\u0022password\\u0022:\\u0022S3cr3tWinter\\u0022", "S3cr3tWinter"),
+                            ("mysql -h10.0.0.1 -P3306 -uroot -pS3cr3tWinter", "S3cr3tWinter"), ("mysqldump -pS3cr3tWinter db", "S3cr3tWinter"),
+                            ("[+] CORP\\nancy:S3cr3tWinter (Pwn3d!)", "S3cr3tWinter"), ("New-X -Password S3cr3tWinter", "S3cr3tWinter"),
+                            ("IDENTIFIED BY 'S3cr3tWinter'", "S3cr3tWinter"), ("net user bob S3cr3tWinter /add", "S3cr3tWinter"),
+                            ("nxc smb 10.0.0.1 -u bob -p S3cr3tWinter", "S3cr3tWinter"), ("DefaultPassword    REG_SZ    S3cr3tWinter", "S3cr3tWinter"),
+                            ('[{"name":"api_key","value":"0123456789abcdef0123"}]', "0123456789abcdef0123"), ("SECRET_KEY_BASE=0123456789abcdef0123", "0123456789abcdef0123"),
+                            ("rememberMe=0123456789abcdef0123", "0123456789abcdef0123"), ("connect.sid=s%3A0123456789abcdef0123", "s%3A0123456789abcdef0123")):
+            with self.subTest(text):
+                v = mask(text)[1]
+                self.assertEqual(list(v.rev.values()), [value])
+        body = {"password": "S3cr3tWinter", "api_key": HEXKEY, "session": "aabbccddeeff0011", "otp": "834512", "tel": "0223456789"}
+        from urllib.parse import quote
+        raw = json.dumps(body, separators=(",", ":"))
+        for text in ("data=" + quote(raw), "data=" + quote(quote(raw)), "x " + raw.replace('"', "\\u0022")):
+            out, v = mask(text)
+            self.assertEqual(sorted(v.rev.values()), sorted(body.values()))
+            self.assertEqual(v.restore(out), text)
+
+    def test_more_false_positives(self):
+        for text in ("nuclei -u 10.0.0.1:8080 -t cves", "ffuf -u target:8080/FUZZ", "docker run -u 1000:1000 x", "password = args.password", "password: process.env.DB_PASSWORD",
+                     "password: SecretStr", "PASS: test_login", "session: 2026-12-30T09:12:34", "auth: oauth2-client-credentials", "foo@bar.py", "actions/checkout@v4.sh"):
+            with self.subTest(text):
+                self.assertEqual(mask(text)[0], text)
+
+    def test_control_characters_cannot_disable_rules(self):
+        for text, secret in (("api_key=\x02 0123456789abcdef0123", "0123456789"), ("密碼: \x02Zx9cvbn", "Zx9cvbn"), ("密碼: aaaa9\x02", "aaaa9"),
+                             ('{"password": "ab\\u0002cd9 ef"}', "cd9"), ('{"pass\\u0002word": "x", "password": "Zx9cvbn"}', "Zx9cvbn")):
+            out, v = mask(text)
+            self.assertNotIn(secret, out)
+            self.assertIn(text, (v.restore(out), v.restore_args(out), v.restore_args(out).replace("\x02", "\\u0002")))
+
     def test_value_is_exact_when_encoded_text_precedes_it(self):
         for text in ("name=%22i12345@b.com%22", r"a\ni12345@b.com"):
             self.assertEqual(mask(text)[1].rev["<EMAIL_1>"], "i12345@b.com")
 
     def test_json_user_list_is_fast(self):
         users = json.dumps([{"id": i, "name": f"u{i}", "email": f"user{i}@corp.example.com", "phone": f"09{i:08d}", "role": "x"} for i in range(1000)])
-        t = time.time()
+        t = time.process_time()
         out, v = mask(users)
-        self.assertLess(time.time() - t, 6)
+        self.assertLess(time.process_time() - t, 6)
         self.assertNotIn("@corp", out)
         self.assertEqual(json.loads(v.restore_args(out)), json.loads(users))
 
@@ -197,10 +230,10 @@ class Rules(unittest.TestCase):
 
     def test_speed(self):
         for text in ("-----BEGIN PRIVATE KEY-----" * 9000, "secret_key: " * 20000, "eyJ" * 90000, "-----BEGIN PRIVATE KEY-----" + "\\n" * 100000,
-                     "api_key" + " " * 200000, "authorization: bearer " * 10000, "a" * 300000, "0" * 300000, "\\" * 200000, "mysql " * 50000, "[+] " * 70000, "password='" * 30000, "<a" * 100000, "a/" * 100000, "886" * 90000, "電話" * 100000, "02 " * 90000, "a." * 150000, "a@" * 100000, "://" * 90000, "a@" + "b." * 100000):
-            t = time.time()
+                     "api_key" + " " * 200000, "authorization: bearer " * 10000, "a" * 300000, "0" * 300000, "\\" * 200000, "mysql " * 50000, "%22" * 90000, "\\n" * 100000, "[+]\\na:" * 40000, "[+] " * 70000, "password='" * 30000, "<a" * 100000, "a/" * 100000, "886" * 90000, "電話" * 100000, "02 " * 90000, "a." * 150000, "a@" * 100000, "://" * 90000, "a@" + "b." * 100000):
+            t = time.process_time()
             mask(text)
-            self.assertLess(time.time() - t, 3, text[:30])
+            self.assertLess(time.process_time() - t, 3, text[:30])
 
 
 class Wire(unittest.IsolatedAsyncioTestCase):

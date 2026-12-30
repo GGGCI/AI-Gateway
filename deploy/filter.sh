@@ -27,16 +27,8 @@ else
   echo "這台找不到自己裝的 Artex 容器。要整套安裝請用 ./up.sh --all"; exit 1
 fi
 
-url() { case $1 in *://*) echo "$1" ;; *) echo "http://$1" ;; esac; }
-if [ -n "${UPSTREAM_URL:-}" ]; then UPSTREAM_URL=$(url "$UPSTREAM_URL"); fi
-if [ ! -f filter.env ]; then
-  up=${UPSTREAM_URL:-$now}
-  case $up in "$FILTER_URL"*|'')
-    echo "不知道原本的 AI gateway 在哪。請指定後重跑,例如:"
-    echo "  UPSTREAM_URL=http://ai-gateway:4000/v1 ./filter.sh"
-    exit 1 ;;
-  esac
-  up=$(url "$up")
+find_edge() {  # 結果放在 edge
+  local up=$1 host first n
   host=${up#*://}; host=${host%%/*}; host=${host%%:*}
   edge= first=
   # 選看得到原本 AI gateway 的那個網路。它剛好停著也找得到。預設的 bridge 不能用名稱互連,跳過
@@ -48,6 +40,21 @@ if [ ! -f filter.env ]; then
   done
   edge=${edge:-$first}
   [ -n "$edge" ] || { echo "Artex 沒有使用自訂的 Docker 網路,filter 接不上去。請先在它的 docker-compose 加一個網路"; exit 1; }
+}
+url() { case $1 in *://*) echo "$1" ;; *) echo "http://$1" ;; esac; }
+if [ -n "${UPSTREAM_URL:-}" ]; then
+  UPSTREAM_URL=$(url "$UPSTREAM_URL")
+  case $UPSTREAM_URL in "$FILTER_URL"*) echo "UPSTREAM_URL 不能指到 filter 自己"; exit 1 ;; esac
+fi
+if [ ! -f filter.env ]; then
+  up=${UPSTREAM_URL:-$now}
+  case $up in "$FILTER_URL"*|'')
+    echo "不知道原本的 AI gateway 在哪。請指定後重跑,例如:"
+    echo "  UPSTREAM_URL=http://ai-gateway:4000/v1 ./filter.sh"
+    exit 1 ;;
+  esac
+  up=$(url "$up")
+  find_edge "$up"
   cat > filter.env.new <<EOF
 # 原本的 AI gateway(filter 處理完轉送到這裡)
 UPSTREAM_URL=$up
@@ -62,8 +69,10 @@ EOF
   (load_env filter.env.new) || { rm -f filter.env.new; exit 1; }   # 先確認格式才存
   mv filter.env.new filter.env
 elif [ -n "${UPSTREAM_URL:-}" ]; then
-  grep -v '^UPSTREAM_URL=' filter.env > filter.env.new || true
-  echo "UPSTREAM_URL=$UPSTREAM_URL" >> filter.env.new
+  edge=$(sed -n 's/^EDGE_NETWORK=//p' filter.env)
+  [ -z "$artex" ] || find_edge "$UPSTREAM_URL"
+  grep -vE '^(UPSTREAM_URL|EDGE_NETWORK)=' filter.env > filter.env.new || true
+  printf 'UPSTREAM_URL=%s\nEDGE_NETWORK=%s\n' "$UPSTREAM_URL" "$edge" >> filter.env.new
   (load_env filter.env.new) || { rm -f filter.env.new; exit 1; }
   mv filter.env.new filter.env
 fi

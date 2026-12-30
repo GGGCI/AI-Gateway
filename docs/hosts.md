@@ -1,6 +1,6 @@
 # 選用:連目標網域也換成代號
 
-預設不換網域。要換的話,把根目錄 `rules-hosts.toml` 的內容加進 `deploy/rules/rules-artex.toml`,存檔就生效。
+預設不換網域。要換的話,把根目錄 `rules-hosts.toml` 的內容加進 `deploy/rules/rules-artex.toml`,存檔就生效。加了之後,更新時規則檔不會自動換新版,`up.sh` 會提醒你怎麼合併。
 
 流程:Artex → filter(8080)→ agentgateway(4000)→ GPU。
 

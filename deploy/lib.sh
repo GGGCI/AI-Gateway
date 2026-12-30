@@ -50,14 +50,18 @@ foreign_artex() {  # 自己裝的 Artex 容器名稱,一行一個。有執行中
 sync_rules() {
   local new=../rules-artex.toml cur=rules/rules-artex.toml base=rules/.shipped.toml
   mkdir -p rules
-  if [ ! -f "$cur" ]; then cp "$new" "$cur"; cp "$new" "$base"; return; fi
+  if [ ! -f "$cur" ] || cmp -s "$cur" "$new"; then cp "$new" "$cur"; cp "$new" "$base"; rm -f "$cur.new"; return; fi
   if [ -f "$base" ] && cmp -s "$base" "$new"; then return; fi
-  if [ -f "$base" ] && docker run --rm --network none -u "$(id -u):$(id -g)" -v "$PWD/rules:/rules" -v "$PWD/$new:/new.toml:ro" \
-       artex-gateway/filter:local python -m gateway.edit /rules /new.toml; then
+  # 早期版本(只有網域規則)沒有留 .shipped.toml。內容沒動過就當成沒改過
+  if [ ! -f "$base" ] && [ "$(cksum < "$cur" | cut -d' ' -f1)" = 3414253066 ]; then cp "$cur" "$base"; fi
+  rm -f "$cur.new"
+  if docker run --rm --network none -u "$(id -u):$(id -g)" -v "$PWD/rules:/rules" -v "$PWD/$new:/new.toml:ro" \
+       artex-gateway/filter:local python -m gateway.edit /rules /new.toml 2>/dev/null; then
     cp "$new" "$base"; echo "規則已更新成新版,你填的公司名稱有保留"
   else
-    cp "$new" rules/rules-artex.toml.new
-    echo "注意:規則檔被手動改過,沒有自動更新,新規則還沒生效。"
-    echo "  新版在 deploy/rules/rules-artex.toml.new。要直接改用新版:cp rules/rules-artex.toml.new $cur && cp $cur $base"
+    [ -f "$cur.new" ] || cp "$new" "$cur.new"
+    echo "注意:規則檔有手動改過的地方(或不確定是哪一版),沒有自動更新,新規則還沒生效。"
+    echo "  新版在 deploy/$cur.new,頁面上填的清單已帶入。自己加的規則(例如 rules-hosts.toml)要先搬過去,再執行:"
+    echo "  cd deploy && cp $cur.new $cur && cp $new $base"
   fi
 }

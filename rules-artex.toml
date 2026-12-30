@@ -13,7 +13,7 @@ check = "tw_id"
 name = "EMAIL"
 label = "Email"
 action = "mask"
-pattern = '''(?xi)://[^\s/@]{0,200}@|(?<![A-Z0-9._+-])(?!git@)(?P<value>[A-Z0-9._+-]{1,64}(?:@|%40)(?:[A-Z0-9-]{1,63}\.){1,8}(?!(?:png|jpe?g|gif|svg|webp|js|ts|css|json|html?)(?![A-Z0-9]))[A-Z]{2,24})(?![A-Z0-9])'''
+pattern = '''(?xi)://[^\s/@]{0,200}@|(?<![A-Z0-9._+-])(?!git@)(?P<value>[A-Z0-9._+-]{1,64}(?:@|%40)(?:[A-Z0-9-]{1,63}\.){1,8}(?!(?:png|jpe?g|gif|svg|webp|js|ts|css|json|html?|py|sh|md|txt|ya?ml|xml|java|rb|php|conf|log)(?![A-Z0-9]))[A-Z]{2,24})(?![A-Z0-9])'''
 
 # 員工編號:i 加 5 個數字。格式不同的話改這裡
 [[rule]]
@@ -72,7 +72,7 @@ name = "SECRET"
 label = "欄位裡的 key"
 action = "mask"
 pattern = '''(?xi)(?:
-(?:(?:api|access|account|private|signing|encryption|client|master|auth|subscription|secret|session)(?:[_-]?access)?[_-]?key|secret|token)\\*["'\x02]?\]?[ \t]{0,20}(?:=>|:=|[:=]|是|為)[ \t]{0,20}(?:bearer[ ]+)?
+(?:(?:api|access|account|private|signing|encryption|client|master|auth|subscription|secret|session|app|functions)(?:[_-]?access)?[_-]?key(?:_base)?|secret|token)\\*["'\x02]?\]?[ \t]{0,20}(?:=>|:=|[:=]|是|為)[ \t]{0,20}(?:bearer[ ]+)?
 |--(?:api-key|token|secret)[ ]+
 |<[A-Z0-9_:-]{0,30}(?:key|secret|token)>
 |(?<![A-Z])(?:bearer|apikey)[ ]+
@@ -92,15 +92,18 @@ pattern = '''(?xi)(?:
 |<(?:[A-Z0-9_]{1,20}:)?[A-Z0-9_]{0,20}(?:password|passwd|pwd)>
 |["'][A-Z0-9_]{0,20}(?:password|passwd|pwd)\\*["'](?:[^<>\n]{0,80}[ ]value=|[ \r]*\n[ \r]*\n[ \r]*)
 |--password[ =]
-|sshpass[ ]+-p[ ]?|(?<![A-Z])mysql(?:dump|admin)?[ ][^\n|;]{0,120}?[ ]-p
-|(?<![A-Z0-9-])(?:-u|--user)[ ]+["']?[^\s:"'/]{1,64}:
+|sshpass[ ]+-p[ ]?|(?<![A-Z])mysql(?:dump|admin)?[ ](?:[^\n|;]{0,120}?[ ])?-(?-i:p)
+|(?<![A-Z0-9-])(?:-u|--user)[ ]+["']?[^\s:"'/]{1,64}:(?![0-9]{1,5}(?![^\s/"']))
 |\[\+\][ ][^\n]{0,80}?[A-Z0-9_.-]{1,40}\\[A-Z0-9_.$-]{1,40}:
 |authorization\\*["'\x02]?\]?[ \t]{0,20}(?:=>|:=|[:=]|是|為)[ \t]{0,20}basic[ ]+
+|(?<![A-Z0-9-])-Password[ ]+|IDENTIFIED[ ]BY[ ]+|(?<![A-Z])requirepass[ ]+|net[ ]user[ ][^\s/]{1,40}[ ](?=[^\s/]+[ ]/add)
+|(?<![A-Z])(?:hydra|nxc|netexec|crackmapexec|cme|evil-winrm|medusa)[ ][^\n|;]{0,160}?[ ]-(?-i:p)[ ]
+|DefaultPassword[ ]+REG_SZ[ ]+
 )(?P<q>\\*["']|\x02)?
 (?!(?:admin|administrator|root|test|guest|user|password|passwd|pass|1234|12345|123456|12345678|123456789|qwerty|changeme
 |null|none|nil|true|false|undefined|string|str|text|required|hidden|value|input|varchar|char|field|files|compat|enter|your|new|old|current
-|incorrect|invalid|wrong|expired|fuzz|fuz2z)(?![^\s"',;&<>)\\\x02]))
-(?![$<{*(\[%^]|\.{0,2}/|[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_.]*[(\[]|\(|\[))
+|incorrect|invalid|wrong|expired|fuzz|fuz2z|secretstr|test_[A-Z0-9_]*)(?![^\s"',;&<>)\\\x02]))
+(?![$<{*(\[%^]|\.{0,2}/|(?:args|self|process|os|config|settings|env|request|req|params|options|opts|cfg|ctx|this|app)\.[A-Z_]|[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_.]*[(\[]|\(|\[))
 (?P<value>(?(q)(?!\s)(?:(?!(?P=q))[^\n]){4,256}(?=(?P=q))|[^\s"',;&<>\\，。；、\x02]{4,128}))'''
 
 # 連線字串和網址裡的密碼:mysql://user:密碼@host。只換密碼,主機照樣看得到
@@ -116,8 +119,8 @@ label = "Session / cookie"
 action = "mask"
 pattern = '''(?xi)(?<![A-Z0-9])(?:
 JSESSIONID|PHPSESSID|ASP\.NET_SessionId|ASPSESSIONID[A-Z]{8}|\.ASPXAUTH|\.AspNetCore\.[A-Z.]{3,40}|connect\.sid|laravel_session|ci_session
-|session(?:[_.]?id)?|sess(?:id)?|sid|auth|remember_(?:me|token)[A-Z0-9_]{0,60}|csrf_?token|XSRF-TOKEN|cf_clearance|LtpaToken2?|wordpress_(?:logged_in|sec)_[a-f0-9]{8,40}
-)\\*["'\x02]?[ ]?[=:][ ]?\\*["'\x02]?(?!S-1-)(?P<value>(?=[^\s"',;&<>\\]{0,200}[0-9])[^\s"',;&<>\\\x02]{12,4096})'''
+|session(?:[_.]?id)?|sess(?:id)?|sid|auth|remember_?(?:me|token)[A-Z0-9_]{0,60}|csrf_?token|XSRF-TOKEN|cf_clearance|LtpaToken2?|wordpress_(?:logged_in|sec)_[a-f0-9]{8,40}
+)\\*["'\x02]?[ ]?[=:][ ]?\\*["'\x02]?(?!S-1-|oauth|[0-9]{4}-[0-9]{2}-[0-9]{2})(?P<value>(?=[^\s"',;&<>\\]{0,200}[0-9])[^\s"',;&<>\\\x02]{12,4096})'''
 
 # /etc/shadow、bcrypt、argon2、NTLM(secretsdump)、NetNTLMv2。單獨一段 MD5/SHA 不算,檔案雜湊也長那樣
 [[rule]]
