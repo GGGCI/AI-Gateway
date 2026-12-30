@@ -174,10 +174,14 @@ class Mask(unittest.TestCase):
         import time
         for text in ("ab.com." * 30000, "DC=a," * 40000, "ab.com-" * 30000, "https://a.b.com\\." * 10000, "x.ab.com_" * 20000, "api." * 50000 + "b.com",
                      "FUZZ." * 40000 + "b.com", "dev-" * 50000 + "x.b.com"):
-            v = mask("ab.com b.com")[1]
-            t = time.process_time()
-            v.hosts.find(text, (), SHIPPED_KEEP)
-            self.assertLess(time.process_time() - t, 6, text[:20])
+            cost = []
+            for part in (text[-len(text) // 4:], text):  # 看成長速度,不受機器快慢影響。等比是 4 倍,平方是 16 倍
+                v = mask("ab.com b.com")[1]
+                t = time.process_time()
+                v.hosts.find(part, (), SHIPPED_KEEP)
+                cost.append(time.process_time() - t)
+            self.assertLess(cost[1], max(cost[0], 0.05) * 9, text[:20])
+            self.assertLess(cost[1], 30, text[:20])
 
     def test_speed(self):
         for text in ("GET https://ebank.acme.com.tw/a.js 200 " * 10000 + "A" * 500000, "a." * 100000, "acme.com " + "acme-" * 50000,

@@ -27,9 +27,10 @@ else
   echo "這台找不到自己裝的 Artex 容器。要整套安裝請用 ./up.sh --all"; exit 1
 fi
 
+host_of() { local h=${1#*://}; h=${h%%/*}; echo "${h%%:*}" | tr A-Z a-z; }
 find_edge() {  # 結果放在 edge
-  local up=$1 host first n
-  host=${up#*://}; host=${host%%/*}; host=${host%%:*}
+  local up=$1 old=${2:-} host first n
+  host=$(host_of "$up")
   edge= first=
   # 選看得到原本 AI gateway 的那個網路。它剛好停著也找得到。預設的 bridge 不能用名稱互連,跳過
   for n in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$artex"); do
@@ -38,13 +39,13 @@ find_edge() {  # 結果放在 edge
     if docker inspect -f "{{with index .NetworkSettings.Networks \"$n\"}}{{slice \$.Name 1}} {{.IPAddress}} {{join .Aliases \" \"}}{{end}}" $(docker ps -aq) 2>/dev/null |
          tr ' ' '\n' | grep -xF "$host" >/dev/null; then edge=$n; break; fi
   done
-  edge=${edge:-$first}
+  edge=${edge:-${old:-$first}}   # gateway 不是容器時,保留原本設定的網路
   [ -n "$edge" ] || { echo "Artex 沒有使用自訂的 Docker 網路,filter 接不上去。請先在它的 docker-compose 加一個網路"; exit 1; }
 }
 url() { case $1 in *://*) echo "$1" ;; *) echo "http://$1" ;; esac; }
 if [ -n "${UPSTREAM_URL:-}" ]; then
   UPSTREAM_URL=$(url "$UPSTREAM_URL")
-  case $UPSTREAM_URL in "$FILTER_URL"*) echo "UPSTREAM_URL 不能指到 filter 自己"; exit 1 ;; esac
+  case $(host_of "$UPSTREAM_URL") in artex-filter) echo "UPSTREAM_URL 不能指到 filter 自己"; exit 1 ;; esac
 fi
 if [ ! -f filter.env ]; then
   up=${UPSTREAM_URL:-$now}
@@ -70,7 +71,7 @@ EOF
   mv filter.env.new filter.env
 elif [ -n "${UPSTREAM_URL:-}" ]; then
   edge=$(sed -n 's/^EDGE_NETWORK=//p' filter.env)
-  [ -z "$artex" ] || find_edge "$UPSTREAM_URL"
+  [ -z "$artex" ] || find_edge "$UPSTREAM_URL" "$edge"
   grep -vE '^(UPSTREAM_URL|EDGE_NETWORK)=' filter.env > filter.env.new || true
   printf 'UPSTREAM_URL=%s\nEDGE_NETWORK=%s\n' "$UPSTREAM_URL" "$edge" >> filter.env.new
   (load_env filter.env.new) || { rm -f filter.env.new; exit 1; }

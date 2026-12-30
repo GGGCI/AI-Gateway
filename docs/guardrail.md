@@ -115,7 +115,7 @@ Artex <──真實值── LiteLLM <──還原── 代號 <── AWS Bedr
 
 完整程式,可以直接貼上。只用標準函式庫,跟模型供應商無關。實作時注意這幾點,改程式也要保留:
 
-- **控制字元先換成等長的空白再比對**(保留 tab、換行、CR、ESC),結果從原文切。程式內部用 `\x02` 標記 JSON 欄位值的頭尾,不處理的話,有人在內容裡塞一個 `\x02` 就能讓欄位規則失效。
+- **看不見的字元比對時當成不存在**(保留 tab、換行、CR、ESC,`\0` 當成空白),結果從原文切。程式內部用 `\x02` 標記 JSON 欄位值的頭尾,不處理的話,有人在內容裡塞一個 `\x02` 就能讓欄位規則失效。
 - **錯誤限制在單一字串**。一個字串檢查失敗,只有它照原樣送,其他的照常遮蔽。
 - **走訪 request 不能用遞迴**,不然很深的巢狀內容會讓整個檢查失效。
 - **重疊的命中合併成一段**,不能露出沒蓋到的尾巴。
@@ -145,7 +145,7 @@ _PARTS = {
 # (類別, 中文名稱, regex)。(?x) 開頭的:空白和換行不算,# 後面是註解
 _PATTERNS = [
     ("TW_ID", "身分證 / 居留證", r'''(?i)(?:(?<![A-Z0-9])|(?<=\\[nrt])|(?<=%[0-9A-F]{2}))[A-Z][1289A-D]\d{8}(?![A-Z0-9])'''),
-    ("EMAIL", "Email", r'''(?xi)://[^\s/@]{0,200}@|(?<![A-Z0-9._+-])(?!git@)(?P<value>[A-Z0-9._+-]{1,64}(?:@|%40)(?:[A-Z0-9-]{1,63}\.){1,8}(?!(?:png|jpe?g|gif|svg|webp|js|ts|css|json|html?|py|sh|md|txt|ya?ml|xml|java|rb|php|conf|log)(?![A-Z0-9]))[A-Z]{2,24})(?![A-Z0-9])'''),
+    ("EMAIL", "Email", r'''(?xi)://[^\s/@]{0,200}@|(?<![A-Z0-9._+-])(?!git@)(?P<value>[A-Z0-9._+-]{1,64}(?:@|%40)(?:[A-Z0-9-]{1,63}\.){1,8}(?!(?:png|jpe?g|gif|svg|webp|js|ts|css|json|html?|txt|ya?ml|xml|java|rb|php|conf|log)(?![A-Z0-9]))[A-Z]{2,24})(?![A-Z0-9])'''),
     ("EMP_ID", "員工編號", r'''(?i)(?:(?<![A-Z0-9])|(?<=\\[nrt])|(?<=%[0-9A-F]{2}))i\d{5}(?![A-Z0-9])'''),
     ("PHONE", "電話", r'''(?xi)
 (?:(?P<ctx>(?:電話|手機|傳真|市話|聯絡|tel|phone|mobile|fax)(?:號碼|_?no|_?number)?\\*["'\x02]?[ ]?[.:=是為]{0,2}[ ]?\\*["'\x02]?(?=0[2-8][0-9]{7,8}(?![0-9])))
@@ -185,24 +185,24 @@ A[KS]IA[0-9A-Z]{16}
 |<(?:[A-Z0-9_]{1,20}:)?[A-Z0-9_]{0,20}(?:password|passwd|pwd)>
 |["'][A-Z0-9_]{0,20}(?:password|passwd|pwd)\\*["'](?:[^<>\n]{0,80}[ ]value=|[ \r]*\n[ \r]*\n[ \r]*)
 |--password[ =]
-|sshpass[ ]+-p[ ]?|(?<![A-Z])mysql(?:dump|admin)?[ ](?:[^\n|;]{0,120}?[ ])?-(?-i:p)
-|(?<![A-Z0-9-])(?:-u|--user)[ ]+["']?[^\s:"'/]{1,64}:(?![0-9]{1,5}(?![^\s/"']))
+|sshpass[ ]+-p[ ]?|(?<![A-Z])mysql(?:dump|admin)?[ ](?:[^\n|;&]{0,120}?[ ])?-(?-i:p)(?![0-9]{1,5}:[0-9]{1,5}(?![^\s]))
+|(?<![A-Z0-9-])(?:-u|--user)[ ]+["']?[^\s:"'/]{1,64}:(?![0-9]{1,5}(?![^\s/"',;|)&?`]))
 |\[\+\][ ][^\n]{0,80}?[A-Z0-9_.-]{1,40}\\[A-Z0-9_.$-]{1,40}:
 |authorization\\*["'\x02]?\]?[ \t]{0,20}(?:=>|:=|[:=]|是|為)[ \t]{0,20}basic[ ]+
 |(?<![A-Z0-9-])-Password[ ]+(?=["']|[^\s]{0,60}[0-9!@#$%&*])|IDENTIFIED[ ](?:WITH[ ][^\s]{1,40}[ ])?BY[ ]+(?:PASSWORD[ ]+)?(?=\\*["'])|(?<![A-Z])requirepass[ ]+|net[ ]user[ ][^\s/]{1,40}[ ](?=[^\s/]+[ ]/add)
-|(?<![A-Z])(?:hydra|nxc|netexec|crackmapexec|cme|evil-winrm|medusa)[ ][^\n|;]{0,160}?[ ]-(?-i:p)[ ](?![^\s]{1,200}\.(?:txt|lst)(?![^\s]))
+|(?<![A-Z])(?:hydra|nxc|netexec|crackmapexec|cme|evil-winrm|medusa)[ ][^\n|;&]{0,160}?[ ]-(?-i:p)[ ](?![^\s]{1,200}\.(?:txt|lst)(?![^\s]))
 |DefaultPassword[ ]+REG_SZ[ ]+
 )(?P<q>\\*["']|\x02)?
 (?!(?:admin|administrator|root|test|guest|user|password|passwd|pass|1234|12345|123456|12345678|123456789|qwerty|changeme
 |null|none|nil|true|false|undefined|string|str|text|required|hidden|value|input|varchar|char|field|files|compat|enter|your|new|old|current
 |incorrect|invalid|wrong|expired|fuzz|fuz2z|secretstr|(?-i:test_[a-z_]*))(?![^\s"',;&<>)\\\x02]))
-(?![$<{*(\[%^]|\.{0,2}/|(?:args|self|process|os|config|settings|env|request|req|params|options|opts|cfg|ctx|this|app)\.(?-i:env\.[A-Z_]+|[a-z][a-zA-Z_]*|[A-Z_]+)(?:[.(\[][^\s]{0,200})?(?![^\s"',;)\\\x02])|[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_.]*[(\[]|\(|\[))
+(?![$<{*(\[%^]|\.{0,2}/|(?:args|self|process|os|config|settings|env|request|req|params|options|opts|cfg|ctx|this|app|user|data|form|body|payload|account|creds|credentials)\.(?-i:env\.[A-Z_]+|[a-z][a-zA-Z_]*|[A-Z_]+)(?:\.[A-Z_]{1,40}){0,5}(?:[(\[][^\s]{0,200})?(?![^\s"',;)\\\x02])|[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_.]*[(\[]|\(|\[))
 (?P<value>(?(q)(?!\s)(?:(?!(?P=q))[^\n]){4,256}(?=(?P=q))|[^\s"',;&<>\\，。；、\x02]{4,128}))'''),
     ("URL_PASSWORD", "連線字串密碼", r'''(?x)(?:://[^\s/:@"'<>]{0,64}|(?<![A-Za-z0-9/])[A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.$-]{1,64}):(?![$<{*%]|[0-9]{1,5}@)(?P<value>[^\s/"'<>]{1,128})@(?=[A-Za-z0-9\[])(?!sha256:)'''),
     ("SESSION", "Session / cookie", r'''(?xi)(?<![A-Z0-9])(?:
 JSESSIONID|PHPSESSID|ASP\.NET_SessionId|ASPSESSIONID[A-Z]{8}|\.ASPXAUTH|\.AspNetCore\.[A-Z.]{3,40}|connect\.sid|laravel_session|ci_session
 |session(?:[_.]?id)?|sess(?:id)?|sid|auth|remember_?(?:me|token)[A-Z0-9_]{0,60}|csrf_?token|XSRF-TOKEN|cf_clearance|LtpaToken2?|wordpress_(?:logged_in|sec)_[a-f0-9]{8,40}
-)\\*["'\x02]?[ ]?[=:][ ]?\\*["'\x02]?(?!S-1-|oauth|[0-9]{4}-[0-9]{2}-[0-9]{2})(?P<value>(?=[^\s"',;&<>\\]{0,200}[0-9])[^\s"',;&<>\\\x02]{12,4096})'''),
+)\\*["'\x02]?[ ]?[=:][ ]?\\*["'\x02]?(?!S-1-|(?:oauth2?(?:-[A-Z]{1,30}){0,5}|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9:.Z+-]{0,30})?)(?![^\s"',;&<>\\\x02]))(?P<value>(?=[^\s"',;&<>\\]{0,200}[0-9])[^\s"',;&<>\\\x02]{12,4096})'''),
     ("PASS_HASH", "密碼雜湊", r'''(?x)(?:(?P<ctx>(?i:NTLM[ ]*:[ ]*|-?-hashes[ ]+["']?:?|[ ]-H[ ]+["']?)(?=[0-9A-Fa-f]{32}(?![0-9A-Fa-f:])))|(?<![0-9A-Fa-f]))(?P<value>
 \$(?:1|2[abxy]?|5|6|7|y|apr1|argon2(?:id|i|d)?)\$[A-Za-z0-9./$=,+-]{20,400}
 |\{S?SHA(?:256|512)?\}[A-Za-z0-9+/=]{20,200}
@@ -297,15 +297,19 @@ def org_rule(terms):
 
 _HALF = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}  # 全形轉半形,等長
 _END = "\x02"  # 內部標記:JSON 欄位值的頭尾
-# 原文裡的控制字元當成空白,不然塞一個 \x02 就能讓欄位規則失效。留下 tab、換行、ESC
-_CONTROL = {c: " " for c in range(32) if c not in (9, 10, 13, 27)} | {127: " "}
+# 看不見的字元換成 \0,比對時當成不存在:塞假的 _END,或塞在「pass|word」中間,規則都還有效。
+# 留下 tab、換行、ESC。原文的 \0 當成空白,因為 /proc/*/environ 用它分隔欄位
+_CONTROL = {c: "\0" for c in (*range(1, 32), 127, 0xAD, *range(0x200B, 0x2010), 0x2060, 0xFEFF)
+            if c not in (9, 10, 13, 27)} | {0: " "}
 # 顏色碼、\n、\u0022、%22 這類寫法當成分隔符號,後面的值才認得出開頭
 _CODED = re.compile(
-    r"(?:\x1b|\\(?:x1b|u001b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\u00(?:22|27|3c|3e|3d|26)|(?<![A-Za-z]:)\\[nrt]"
+    r"(?:\x1b|\\(?:x1b|u001b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\u00(?:22|27|3c|3e|3d|26)|(?<![^A-Za-z][A-Za-z]:)(?<!^[A-Za-z]:)\\[nrt]|\x00"
     r"|%(?:25)?(?:0A|0D|20|22|27|3A|3C|3D|3E|5B|5D|7B|7D)", re.I)
 
 
-_LOGIN = re.compile(r"[A-Za-z0-9_.$-]{1,40}:")
+_BASE64 = re.compile(r"[A-Za-z0-9+/=_\s-]+")  # 沒有 data: 開頭的附件
+_LOGIN = re.compile(r"(?i)(?![nrt](?:pass|pwd|sid|otp|cvv|session|token|secret|api|user|dob|plate|key|e?mail|name|phone|tel)[a-z0-9_-]*:)[A-Z0-9_.$-]{1,40}:(?=\S)")
+_DOMAIN = re.compile(r"\[\+\] +[A-Za-z0-9_.-]{1,40}$")
 
 
 def _decode(raw):
@@ -314,16 +318,18 @@ def _decode(raw):
     for m in _CODED.finditer(raw):
         a, b = m.span()
         s = m.group().lower()
-        if len(s) == 2 and "[+]" in raw[max(0, a - 120):a] and _LOGIN.match(raw, a + 1):
+        if len(s) == 2 and _LOGIN.match(raw, a + 1) and _DOMAIN.search(raw, max(0, a - 60), a):
             continue  # [+] CORP\nancy:密碼 的 \n 是帳號開頭,不是換行
         if len(s) == 2:
             c = {"n": "\n", "r": " ", "t": "\t"}[s[1]]
+        elif s == "\0":
+            c = ""
         else:
             c = " " if "[" in s else chr(int(s[-2:], 16)).replace("\r", " ")
         text += [raw[pos:a], c]
         at += [size, size + a - pos]
         spans += [(pos, 0), (a, b)]  # 原文片段、解開的一個字
-        size += a - pos + 1
+        size += a - pos + len(c)
         pos = b
     if not at:
         return raw, lambda a, b: (a, b)
@@ -467,7 +473,7 @@ class Session:
             elif isinstance(x, str):
                 if key in _STRUCT or (in_function and key == "name"):
                     out[key] = x
-                elif key in ("url", "data", "file_data") and x.startswith("data:"):
+                elif key in ("url", "data", "file_data") and (x.startswith("data:") or len(x) > 1000 and _BASE64.fullmatch(x)):
                     out[key] = x  # 圖片或檔案,regex 看不懂
                     self.unchecked.append("media")
                 else:
@@ -551,11 +557,13 @@ class Session:
             if size < 3:
                 continue
             for i in range(len(text) - size + 1):
-                for n, values in table.get(text[i:i + size], {}).items():
+                found = table.get(text[i:i + size])
+                for n in sorted(found, reverse=True) if found else ():
                     v = text[i:i + n]
-                    # 太短的英數字到處都是,不能單獨拿來換
-                    if v in values and (size >= 12 or not v.isascii()):
+                    # 太短的英數字到處都是,不能單獨拿來換。中文姓名三個字就夠特別
+                    if v in found[n] and (size >= 12 or not v.isascii()):
                         yield i, i + n
+                        break  # 只取最長的,不然重複的字會產生大量命中
 
     def _placeholder(self, name, value):
         if value not in self._fwd:
@@ -565,7 +573,7 @@ class Session:
                 if p not in self._avoid:  # 原文剛好有一樣的字串就跳號
                     break
             self._fwd[value], self._rev[p] = p, value
-            v = value.translate(_HALF)
+            v = value.translate(_CONTROL).translate(_HALF)
             table = self._index.setdefault(name, {}).setdefault(min(len(v), 12), {})
             table.setdefault(v[:12], {}).setdefault(len(v), set()).add(v)
         return self._fwd[value]
@@ -664,7 +672,7 @@ class StreamRestorer:
     def _flush_calls(self, i):
         for n, tc in enumerate(self.calls.pop(i, [])):
             fn = {"name": tc["name"], "arguments": self.s.restore_args(tc["arguments"])}
-            yield {"tool_calls": [{"index": n, "id": tc["id"], "type": "function", "function": fn}]}
+            yield {"function_call": fn} if tc["index"] == "legacy" else {"tool_calls": [{"index": n, "id": tc["id"], "type": "function", "function": fn}]}
 
     def _collect(self, i, deltas):
         calls = self.calls.setdefault(i, [])
@@ -693,9 +701,10 @@ class StreamRestorer:
         self.buf, self.calls, out = {}, {}, []
         for i in sorted({*buf, *calls}):
             deltas = [{f: t} for f, t in buf.get(i, {}).items() if t]
-            deltas += [{"tool_calls": [{"index": c["index"], "id": c["id"], "type": "function",
-                                        "function": {"name": c["name"], "arguments": c["arguments"]}}]}
-                       for c in calls.get(i, [])]
+            for c in calls.get(i, []):
+                fn = {"name": c["name"], "arguments": c["arguments"]}
+                deltas.append({"function_call": fn} if c["index"] == "legacy" else
+                              {"tool_calls": [{"index": c["index"], "id": c["id"], "type": "function", "function": fn}]})
             out += [{**(self.last or {}), "choices": [{"index": i, "delta": d, "finish_reason": None}]} for d in deltas]
         return out
 
@@ -730,6 +739,9 @@ class StreamRestorer:
         for c in chunk.get("choices") or []:
             i, delta, done = c.get("index", 0), dict(c.get("delta") or {}), c.get("finish_reason")
             calls = delta.pop("tool_calls", None)
+            legacy = delta.pop("function_call", None)  # 舊格式,一樣收完再還原
+            if legacy:
+                calls = [*(calls or []), {"index": "legacy", "function": legacy}]
             now = [f for f in self.FIELDS if delta.get(f)]
             if now or calls or done:  # 換到別的欄位前,先把前一段送完,順序才不會亂
                 old = self._flush_text(i, now)
@@ -818,8 +830,13 @@ log = logging.getLogger("dlp")
 
 
 def mask_rails(env=os.environ):
-    """沒設定或空的都當成 dlp:compose 的 ${變數} 在 .env 沒寫時會傳空字串。要關掉必須明寫 off。"""
-    return {r.strip().lower() for r in env.get("GUARDRAIL_MASK_RAILS", "").split(",") if r.strip()} or {"dlp"}
+    """沒設定或空的、打錯字都當成 dlp:compose 的 ${變數} 在 .env 沒寫時會傳空字串。要關掉必須明寫 off。"""
+    names = {r.strip(" \t\"'").lower() for r in env.get("GUARDRAIL_MASK_RAILS", "").split(",")} - {""}
+    if names == {"off"}:
+        return set()
+    if names - {"dlp"}:
+        log.warning("GUARDRAIL_MASK_RAILS 只能是 dlp 或 off,其他名稱已忽略,dlp 照樣遮蔽")
+    return {"dlp"}
 
 
 def ignored_settings(env=os.environ):
@@ -1007,7 +1024,7 @@ litellm_settings:
   callbacks: [mask_callback.pii_mask_callback]  # 保留原本的 callback
 ```
 
-- `pii_mask.py` 和 `mask_callback.py` 都要掛載進 LiteLLM 容器,並把那個資料夾加進容器的 `PYTHONPATH`,不然啟動時會出現 `No module named 'pii_mask'`。
+- `pii_mask.py` 和 `mask_callback.py` 都要掛載進 LiteLLM 容器,並把那個資料夾加進容器的 `PYTHONPATH`,不然啟動時會出現 `No module named 'pii_mask'` 或 `Could not import pii_mask_callback from mask_callback`。
 - 建議像這樣獨立成一個 `CustomLogger`,實測的就是這種。現有的 callback 如果是 `CustomGuardrail`,把這段併進去時,要用哪些 `mode` 才會執行串流 hook 沒有確認過,必須實測。
 - **原本會阻擋的 `dlp` 檢查要停用**,包括 `guardrail-svc` 裡的。它如果在遮蔽之前執行,還是會回 400。要保留的話,只能檢查遮蔽後的內容,而且只記錄。
 
@@ -1034,7 +1051,7 @@ model_list:
       aws_region_name: os.environ/AWS_REGION_NAME
 ```
 
-如果拿到的是一把 Bedrock API key,而不是上面兩個值,LiteLLM 用環境變數 `AWS_BEARER_TOKEN_BEDROCK`。**`bedrock/converse/` 路線能不能用要在你們的版本確認。** AWS 建議正式環境用[短期 key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html),最長 12 小時,要有更新的辦法。
+如果拿到的是一把 Bedrock API key,而不是上面兩個值,LiteLLM 用環境變數 `AWS_BEARER_TOKEN_BEDROCK`。`bedrock/converse/` 路線在 1.116.0 用假端點測過可以用,沒有連過真的 AWS。 AWS 建議正式環境用[短期 key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html),最長 12 小時,要有更新的辦法。
 
 - AWS 憑證只放在 LiteLLM 的環境變數或 IAM role,不能放在 Artex、repo 或這份文件。
 - **程式和 hook 不用為 Bedrock 修改。** pre-call hook 看到的是轉換前的 OpenAI 格式,回覆也先轉回 OpenAI 格式才進 hook。tool call 參數串流時是一段一段的 JSON,跟其他模型一樣要先收完。
@@ -1065,7 +1082,7 @@ model_list:
 | `PRESIDIO_BLOCK_ENTITIES` | 清空或刪掉 |
 
 - 程式要忽略 `GUARDRAIL_ENFORCE_RAILS` 裡的 `dlp` 和 `PRESIDIO_BLOCK_ENTITIES`,啟動時印一行警告說明已忽略。範例的 `ignored_settings()` 只負責警告,現有程式裡讀這兩個設定來阻擋的地方也要改。
-- `GUARDRAIL_MASK_RAILS` 是空字串時當成 `dlp`,**不能當成關閉**。要關掉必須寫 `off`,這時不阻擋、啟動時警告,每次呼叫記一筆 `unchecked`。
+- `GUARDRAIL_MASK_RAILS` 是空字串或打錯字時都當成 `dlp`,**不能當成關閉**。要關掉必須寫 `off`,這時不阻擋、啟動時警告,每次呼叫記一筆 `unchecked`。
 - Presidio 還抓到其他東西時,只記錄不阻擋。要檢查遮蔽後的內容,`sample` 只寫類別。確定需要的類別再加進 `pii_mask.py`。
 - 同步更新 `.env.example`、compose 檔和 README。
 
@@ -1115,6 +1132,7 @@ ALTER TABLE artex_guardrail_events ADD COLUMN IF NOT EXISTS category text;  -- �
 - 還原失敗:交出帶代號的回覆,不中斷。串流時,先前留著的文字和 tool call 也要送出,不能遺失。
 - 事件寫入失敗:不影響遮蔽和還原,log 只記例外類別。
 - log 不能寫原文、例外訊息或對照表。
+- **正式環境不要開 LiteLLM 的 `--detailed_debug`**,實測會把真實值印到 log。
 
 ### 告訴模型代號是什麼
 
@@ -1587,7 +1605,10 @@ def test_restore_failure_is_not_fatal(events, monkeypatch):
 def test_empty_setting_keeps_masking_on():
     for env in ({}, {"GUARDRAIL_MASK_RAILS": ""}, {"GUARDRAIL_MASK_RAILS": " , "}, {"GUARDRAIL_MASK_RAILS": "DLP"}):
         assert mask_callback.mask_rails(env) == {"dlp"}
-    assert "dlp" not in mask_callback.mask_rails({"GUARDRAIL_MASK_RAILS": "off"})
+    for typo in ("none", "dpl", "roe", "false", "0", '"dlp"', "off,roe"):
+        assert mask_callback.mask_rails({"GUARDRAIL_MASK_RAILS": typo}) == {"dlp"}
+    for off in ("off", " OFF ", '"off"'):
+        assert not mask_callback.mask_rails({"GUARDRAIL_MASK_RAILS": off})
 
 
 def test_old_blocking_settings_are_reported_without_values():

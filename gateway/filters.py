@@ -17,15 +17,17 @@ PLACEHOLDER = re.compile(r"<[A-Z][A-Z0-9_]*_\d+>")
 # 模型改寫過的代號:URL 編碼、JSON 跳脫、HTML 實體、小寫
 LOOSE = re.compile(r"(<|%3C|(?<!\\)\\++u003c|&lt;)([A-Z][A-Z0-9_]*_\d+)(>|%3E|\\+u003e|&gt;)", re.I)
 # 比對前先解開的寫法:顏色碼、\\n、%22、\\u0022
-CODED = re.compile(r"(?:\x1b|\\(?:x1b|u001b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\u00(?:22|27|3c|3e|3d|26)|(?<![A-Za-z]:)\\[nrt]"
+CODED = re.compile(r"(?:\x1b|\\(?:x1b|u001b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\u00(?:22|27|3c|3e|3d|26)|(?<![^A-Za-z][A-Za-z]:)(?<!^[A-Za-z]:)\\[nrt]|\x00"
                    r"|%(?:25)?(?:0A|0D|20|22|27|3A|3C|3D|3E|5B|5D|7B|7D)", re.I)
 # API 自己的欄位,換掉的話 GPU 會看不懂
 STRUCT = {"role", "type", "id", "tool_call_id", "tool_choice", "finish_reason"}
 CONTEXT_CHARS = 20
-LOGIN = re.compile(r"[A-Za-z0-9_.$-]{1,40}:")
+LOGIN = re.compile(r"(?i)(?![nrt](?:pass|pwd|sid|otp|cvv|session|token|secret|api|user|dob|plate|key|e?mail|name|phone|tel)[a-z0-9_-]*:)[A-Z0-9_.$-]{1,40}:(?=\S)")
+DOMAIN = re.compile(r"\[\+\] +[A-Za-z0-9_.-]{1,40}$")
 END = "\x02"  # 標出 JSON 欄位值的頭尾
-# 原文裡的控制字元當成空白,才不會有人塞一個假的 END 讓規則失效。留下 tab、換行和顏色碼的 ESC
-CONTROL = {c: " " for c in range(32) if c not in (9, 10, 13, 27)} | {127: " "}
+# 看不見的字元換成 \0,比對時當成不存在,塞在「pass|word」中間也認得出來。留下 tab、換行和顏色碼的 ESC。
+# 原文的 \0 當成空白:/proc/*/environ 用它分隔欄位
+CONTROL = {c: "\0" for c in (*range(1, 32), 127, 0xAD, *range(0x200B, 0x2010), 0x2060, 0xFEFF) if c not in (9, 10, 13, 27)} | {0: " "}
 
 
 def decode(raw):
@@ -34,13 +36,13 @@ def decode(raw):
     for m in CODED.finditer(raw):
         a, b = m.span()
         s = m.group().lower()
-        if len(s) == 2 and "[+]" in raw[max(0, a - 120):a] and LOGIN.match(raw, a + 1):
+        if len(s) == 2 and LOGIN.match(raw, a + 1) and DOMAIN.search(raw, max(0, a - 60), a):
             continue  # [+] CORP\\nancy:密碼 的 \\n 是帳號開頭,不是換行
-        c = {"n": "\n", "r": " ", "t": "\t"}[s[1]] if len(s) == 2 else " " if "[" in s else chr(int(s[-2:], 16)).replace("\r", " ")
+        c = "" if s == "\0" else {"n": "\n", "r": " ", "t": "\t"}[s[1]] if len(s) == 2 else " " if "[" in s else chr(int(s[-2:], 16)).replace("\r", " ")
         text += [raw[pos:a], c]
         at += [size, size + a - pos]
         spans += [(pos, 0), (a, b)]  # 原文片段、解開的一個字
-        size += a - pos + 1
+        size += a - pos + len(c)
         pos = b
     if not at:
         return raw, lambda a, b: (a, b)
@@ -216,11 +218,13 @@ class Vault:
             if size < short:
                 continue
             for i in range(len(text) - size + 1):
-                for n, values in table.get(text[i:i + size], {}).items():
+                found = table.get(text[i:i + size])
+                for n in sorted(found, reverse=True) if found else ():
                     v = text[i:i + n]
                     # 太短的英數字到處都是,不能單獨拿來換。中文姓名三個字就夠特別
-                    if v in values and (size >= 12 or not v.isascii()):
+                    if v in found[n] and (size >= 12 or not v.isascii()):
                         yield i, i + n
+                        break  # 只取最長的,不然重複的字會產生大量命中
 
     def placeholder(self, name, value, avoid):
         if value not in self.fwd:
@@ -230,7 +234,7 @@ class Vault:
                 if p not in avoid:  # 原文剛好有一樣的字串就跳號
                     break
             self.fwd[value], self.rev[p] = p, value
-            v = value.translate(HALF)
+            v = value.translate(CONTROL).translate(HALF)
             self.index.setdefault(name, {}).setdefault(min(len(v), 12), {}).setdefault(v[:12], {}).setdefault(len(v), set()).add(v)
         return self.fwd[value]
 

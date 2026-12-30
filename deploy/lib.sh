@@ -55,13 +55,15 @@ sync_rules() {
   # 早期版本(只有網域規則)沒有留 .shipped.toml。內容沒動過就當成沒改過
   if [ ! -f "$base" ] && [ "$(cksum < "$cur" | cut -d' ' -f1)" = 3414253066 ]; then cp "$cur" "$base"; fi
   rm -f "$cur.new"
+  local hosts=; ! grep -q '^detector = "hosts"' "$cur" || hosts=1
   if docker run --rm --network none -u "$(id -u):$(id -g)" -v "$PWD/rules:/rules" -v "$PWD/$new:/new.toml:ro" \
        artex-gateway/filter:local python -m gateway.edit /rules /new.toml 2>/dev/null; then
     cp "$new" "$base"; echo "規則已更新成新版,你填的公司名稱有保留"
+    [ -z "$hosts" ] || echo "注意:新版預設不換網域代號,網域會原文送出。要繼續換請看 docs/hosts.md"
   else
     [ -f "$cur.new" ] || cp "$new" "$cur.new"
     echo "注意:規則檔有手動改過的地方(或不確定是哪一版),沒有自動更新,新規則還沒生效。"
-    echo "  新版在 deploy/$cur.new,頁面上填的清單已帶入。自己加的規則(例如 rules-hosts.toml)要先搬過去,再執行:"
+    echo "  新版在 deploy/$cur.new,頁面上填的公司名稱已帶入。自己加的或改過的規則(包括 rules-hosts.toml 和它的清單)要先搬過去,再執行:"
     echo "  cd deploy && cp $cur.new $cur && cp $new $base"
   fi
 }

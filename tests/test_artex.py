@@ -182,10 +182,31 @@ class Rules(unittest.TestCase):
             self.assertEqual(sorted(v.rev.values()), sorted(body.values()))
             self.assertEqual(v.restore(out), text)
 
+    def test_escaped_newlines_and_hidden_characters(self):
+        for text, value in (("Output:\\nAKIAABCDEFGH12345678\\n", "AKIAABCDEFGH12345678"), ("Credentials:\\npass: S3cr3tWinter\\n", "S3cr3tWinter"),
+                            ("Users:\\namy.lin@corp.example.com", "amy.lin@corp.example.com"), ("[+] login ok\\npass: S3cr3tWinter\\n", "S3cr3tWinter"),
+                            ("[+] done\\npass:S3cr3tWinter\\n", "S3cr3tWinter"), ("SMB 10.0.0.1 445 DC [+] CORP\\tom:S3cr3tWinter", "S3cr3tWinter"),
+                            ("pass\x02word: S3cr3tWinter", "S3cr3tWinter"), ("pass\u200bword: S3cr3tWinter", "S3cr3tWinter"), ("api_key=0123456789\x02abcdef0123", "0123456789\x02abcdef0123"),
+                            ('{"name":"pass\\u0002word","value":"S3cr3tWinter"}', "S3cr3tWinter"), ('{"password":"\\u0002S3cr3tWinter"}', "S3cr3tWinter"),
+                            ("PASSWORD=S3cr3tWinter\x00HOME=/root", "S3cr3tWinter"), ("ana@banco.com.py", "ana@banco.com.py"), ("ana@bank.md", "ana@bank.md"),
+                            ("session=2026-12-30-9f8e7d6c5b4a", "2026-12-30-9f8e7d6c5b4a")):
+            with self.subTest(text):
+                out, v = mask(text)
+                self.assertEqual([x.strip("\x02") for x in v.rev.values()], [value])
+        self.assertEqual(mask("C:\\new\\nancy.txt")[0], "C:\\new\\nancy.txt")
+
+    def test_repeated_values_stay_fast(self):
+        text = " ".join("sid=" + "9" * n for n in range(20, 120)) + " " + "9" * 20000
+        t = time.process_time()
+        out, v = mask(text)
+        self.assertLess(time.process_time() - t, 3)
+        self.assertEqual(v.restore(out), text)
+
     def test_more_false_positives(self):
         for text in ("SQL injection identified by scanner today", "the -Password parameter is", "nxc smb 10.0.0.1 -u bob -p passwords.txt", "password: settings.DB_PASSWORD",
                      "password = config.getPassword", "password=self.password)","nuclei -u 10.0.0.1:8080 -t cves", "ffuf -u target:8080/FUZZ", "docker run -u 1000:1000 x", "password = args.password", "password: process.env.DB_PASSWORD",
-                     "password: SecretStr", "PASS: test_login", "session: 2026-12-30T09:12:34", "auth: oauth2-client-credentials", "foo@bar.py", "actions/checkout@v4.sh"):
+                     "password: SecretStr", "PASS: test_login", "session: 2026-12-30T09:12:34", "auth: oauth2-client-credentials", "nxc smb 10.0.0.1 && nmap -p 8080 x", "mysql -h x && nmap -p3306,3307 y",
+                     "docker run -d mysql -p3306:3306", "scan (nuclei -u 10.0.0.1:8080), done", "nuclei -u 10.0.0.1:8080|tee x", "password=user.password", "password = form.password.data"):
             with self.subTest(text):
                 self.assertEqual(mask(text)[0], text)
 
