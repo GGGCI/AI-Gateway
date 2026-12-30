@@ -29,15 +29,22 @@ class Store:
     def _dec(cols, row):
         return {k: json.loads(v) if k in JSON_COLS and v else v for k, v in zip(cols, row)}
 
+    def write(self, sql, args):
+        """寫不進去(例如磁碟滿了)只少一筆 log,不影響 agent。"""
+        try:
+            self.db.execute(sql, args)
+        except sqlite3.Error as e:
+            print(f"log 寫入失敗:{e}", flush=True)
+
     def add(self, **row):
         row = self._enc({"ts": time.time(), **row})
-        self.db.execute(f"INSERT INTO log ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", [*row.values()])
-        self.db.execute("DELETE FROM log WHERE ts < (SELECT ts FROM log ORDER BY ts DESC LIMIT 1 OFFSET ?)",
+        self.write(f"INSERT INTO log ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", [*row.values()])
+        self.write("DELETE FROM log WHERE ts < (SELECT ts FROM log ORDER BY ts DESC LIMIT 1 OFFSET ?)",
                         (self.max_rows - 1,))
 
     def update(self, id, **row):
         row = self._enc(row)
-        self.db.execute(f"UPDATE log SET {', '.join(k + '=?' for k in row)} WHERE id=?", [*row.values(), id])
+        self.write(f"UPDATE log SET {', '.join(k + '=?' for k in row)} WHERE id=?", [*row.values(), id])
 
     def list(self, q="", status="", rule="", limit=200):
         where, args = ["1"], []

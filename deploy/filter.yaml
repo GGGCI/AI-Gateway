@@ -1,0 +1,30 @@
+# 只加裝 filter,不動現有的 Artex。用 ./filter.sh 啟動。
+#   Artex ──> filter(artex-filter:8080)──> 原本的 AI gateway ──> GPU
+name: artex-filter
+services:
+  artex-filter:   # 名稱會出現在共用網路上,不能叫 filter,免得撞名
+    image: artex-gateway/filter:local
+    build: {context: .., dockerfile: deploy/filter.Dockerfile}
+    container_name: artex-filter
+    user: "${HOST_UID}:${HOST_GID}"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment: {GATEWAY_CONFIG: /conf/config.toml, GATEWAY_RULES: /rules/rules-artex.toml}
+    volumes: ["./run/filter-only:/conf:ro", "filter-data:/conf/data", "./rules:/rules"]
+    networks: [edge, default]
+    ports: ["127.0.0.1:8081:8081"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: {options: {max-size: 10m, max-file: "3"}}
+networks:
+  edge: {external: true, name: "${EDGE_NETWORK}"}
+  default: {}
+volumes:
+  filter-data:

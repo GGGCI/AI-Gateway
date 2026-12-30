@@ -1,9 +1,11 @@
 """規則載入、比對、代號替換與還原。"""
+import html
 import json
 import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from . import ner
 from .hosts import HostView, generic
@@ -11,13 +13,30 @@ from .hosts import HostView, generic
 # 全形 ASCII 轉半形。一對一轉換,所以比對到的位置可以直接用在原文上。
 HALF = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
 PLACEHOLDER = re.compile(r"<[A-Z][A-Z0-9_]*_\d+>")
+# 模型改寫過的代號:URL 編碼、JSON 跳脫、HTML 實體、小寫
+LOOSE = re.compile(r"(<|%3C|(?<!\\)\\++u003c|&lt;)([A-Z][A-Z0-9_]*_\d+)(>|%3E|\\+u003e|&gt;)", re.I)
+# 比對前把顏色碼、\n、%22 這類編碼換成等長的字元,後面的值才認得出開頭。位置不變,原文不動
+CODED = re.compile(r"(?:\x1b|\\(?:x1b|u001b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\u00(?:22|27|3c|3e|3d|26)|(?<![A-Za-z]:)\\[nrt]"
+                   r"|%(?:25)?(?:0A|0D|20|22|27|3A|3C|3D|3E|5B|5D|7B|7D)", re.I)
+END = "\x02"  # 標出 JSON 欄位值的頭尾
+
+
+def decode(m):
+    s = m.group().lower()
+    if s[-1:] == "n" and len(s) == 2 or s in ("%0a", "%250a"):
+        return "\n".ljust(len(s))
+    if s[0] == "%" or s.startswith("\\u00") and "[" not in s:
+        return chr(int(s[-2:], 16)).replace("\r", " ").rjust(len(s))
+    return " " * len(s)
+# API 自己的欄位,換掉的話 GPU 會看不懂
+STRUCT = {"role", "type", "id", "tool_call_id", "tool_choice", "finish_reason"}
 CONTEXT_CHARS = 20
 
 
 def tw_id(s):
     s = s.upper()
     n = dict(zip("ABCDEFGHJKLMNPQRSTUVXYWZIO", range(10, 36)))[s[0]]
-    d = [int(c) for c in s[1:]]
+    d = [int(c) if c.isdigit() else ord(c) - 65 for c in s[1:]]  # 舊式居留證第二碼是 A-D,等於 0-3
     return (n // 10 + n % 10 * 9 + sum(x * w for x, w in zip(d, (8, 7, 6, 5, 4, 3, 2, 1, 1)))) % 10 == 0
 
 
@@ -47,6 +66,12 @@ class Rule:
     hosts: bool = False
     allow: tuple = ()
     keep: re.Pattern | None = None
+    terms: bool = False
+
+    @property
+    def partial(self):
+        """靠前後文認出來的值(api_key=...)。同一個值單獨出現時也要換。"""
+        return bool(self.regex) and "value" in self.regex.groupindex
 
     def find(self, text):
         if self.detector:
@@ -121,7 +146,7 @@ def parse_rules(raw):
         except re.error as e:
             raise ValueError(f"{where}:regex 錯誤 {e}") from e
         context = [c.translate(HALF).lower() for c in r.get("context", [])]
-        rules.append(Rule(name, r.get("label", name), r["action"], rx, r.get("check"), context))
+        rules.append(Rule(name, r.get("label", name), r["action"], rx, r.get("check"), context, terms="terms" in r))
     return rules
 
 
@@ -130,8 +155,8 @@ class RuleFile:
         self.path, self.stamp, self.error = Path(path), None, None
         self._rules = []
         self.rules
-        if self.error:  # 啟動時規則就壞掉,不能在沒有 filter 的狀態下運作
-            raise SystemExit(f"{self.path}: {self.error}")
+        if self.error:  # 照使用者的決定:檢查出錯時放行。介面和 log 會顯示
+            print(f"注意:規則檔有錯,目前沒有任何過濾。{self.path}: {self.error}", flush=True)
 
     @property
     def rules(self):
@@ -153,12 +178,26 @@ class Vault:
     def __init__(self, hosts=None):
         self.hosts = HostView(hosts)
         self.fwd, self.rev, self.count = {}, {}, {}
+        self.index = {}  # 規則 -> 長度 -> 開頭幾個字 -> 值
+        self.literal = set()  # 原文本來就有、長得像代號的字串
 
     def for_request(self):
         """同一個 session 共用對照表,但網域代號只認這個 request 換過的。"""
         new = Vault(self.hosts.map)
         new.fwd, new.rev, new.count = self.fwd, self.rev, self.count
+        new.index = self.index
         return new
+
+    def known(self, name, text, short):
+        """這條規則換過的值在 text 裡的位置。用開頭幾個字查表,值再多也不會變慢。"""
+        for size, table in self.index.get(name, {}).items():
+            if size < short:
+                continue
+            for i in range(len(text) - size + 1):
+                for v in table.get(text[i:i + size], ()):
+                    # 太短的英數字到處都是,不能單獨拿來換。中文姓名三個字就夠特別
+                    if (size >= 12 or not v.isascii()) and text.startswith(v, i):
+                        yield i, i + len(v)
 
     def placeholder(self, name, value, avoid):
         if value not in self.fwd:
@@ -168,6 +207,8 @@ class Vault:
                 if p not in avoid:  # 原文剛好有一樣的字串就跳號
                     break
             self.fwd[value], self.rev[p] = p, value
+            v = value.translate(HALF)
+            self.index.setdefault(name, {}).setdefault(min(len(v), 12), {}).setdefault(v[:12], []).append(v)
         return self.fwd[value]
 
     def restore(self, text, in_json=False):
@@ -176,17 +217,25 @@ class Vault:
             if v is None:
                 return m.group()
             return json.dumps(v, ensure_ascii=False)[1:-1] if in_json else v
-        return self.hosts.restore(PLACEHOLDER.sub(sub, text))
 
-    def restore_args(self, text):
+        def loose(m):
+            v = None if m.group() in self.literal else self.rev.get(f"<{m.group(2).upper()}>")
+            if v is None:
+                return m.group()
+            left = m.group(1).lower()
+            v = quote(v, safe="") if left == "%3c" else html.escape(v) if left == "&lt;" else v
+            return json.dumps(v, ensure_ascii=False)[1:-1] if in_json or "u003c" in left else v
+        return self.hosts.restore(LOOSE.sub(loose, PLACEHOLDER.sub(sub, text)))
+
+    def restore_args(self, text, nested=False):
         """還原 tool call 參數。"""
-        if not any(p in self.rev for p in PLACEHOLDER.findall(text)):
+        if not any(f"<{m.group(2).upper()}>" in self.rev for m in LOOSE.finditer(text)):
             return self.hosts.restore(text)  # 網域不含特殊字元,直接換,JSON 排版不動
 
         # 其他值可能含引號或反斜線,先解開 JSON 再換
         def walk(v):
             if isinstance(v, str):
-                return self.restore_args(v) if v.lstrip()[:1] in ("{", "[") else self.restore(v)
+                return self.restore_args(v, True) if v.lstrip()[:1] in ("{", "[") else self.restore(v)
             if isinstance(v, list):
                 return [walk(x) for x in v]
             if isinstance(v, dict):
@@ -197,7 +246,12 @@ class Vault:
             new = walk(data)
             return text if new == data else json.dumps(new, ensure_ascii=False)
         except (ValueError, RecursionError):
-            return self.restore(text, True)
+            return self.restore(text, not nested)  # [ -d x ] && ... 只是長得像 JSON 的指令
+
+    def altered(self, text):
+        """還原後仍殘留、名稱是這個 session 發過的代號。"""
+        return {m.group() for m in LOOSE.finditer(text)
+                if m.group(2).upper().rsplit("_", 1)[0] in self.count and m.group() not in self.literal}
 
     def unknown(self, text):
         """text 還原後仍無法辨識的代號。"""
@@ -216,8 +270,11 @@ class Masker:
 
     def __init__(self, rules, vault, avoid=""):
         self.rules, self.vault = rules, vault
-        self.avoid = set(PLACEHOLDER.findall(avoid))
-        self._hits = {}
+        vault.literal = {m.group() for m in LOOSE.finditer(avoid)}
+        self.avoid = {f"<{m.group(2).upper()}>" for m in LOOSE.finditer(avoid)}
+        # 公司名稱剛好也是通用名稱時(oracle、nexus),以公司名稱為準
+        self.names = [r.regex for r in rules if r.terms]
+        self._hits, self.errors = {}, set()
 
     @property
     def hits(self):
@@ -230,19 +287,13 @@ class Masker:
         所以跑兩次:第二次把已知的人名、網域在所有地方都換掉。
         """
         def known():
-            return (len(self.vault.fwd) if any(r.detector for r in self.rules) else 0, len(self.vault.hosts.seen))
+            return (len(self.vault.fwd) if any(r.detector or r.partial for r in self.rules) else 0, len(self.vault.hosts.seen))
         before = known()
         out = fn(value)
         if known() != before:
             self._hits.clear()
             out = fn(value)
         return out
-
-    def _known(self, rule, text):
-        for value, p in list(self.vault.fwd.items()):
-            if len(value) > 1 and p.rsplit("_", 1)[0] == "<" + rule.name:
-                for m in re.finditer(re.escape(value.translate(HALF)), text):
-                    yield m.span()
 
     @property
     def blocked(self):
@@ -256,17 +307,18 @@ class Masker:
 
     def scan(self, text, where="", key=""):
         """key 是 JSON 欄位名稱,接在前面一起比對,{"密碼": "..."} 才抓得到。"""
-        prefix = f"{key}: " if key else ""
+        prefix = f"{key}: {END}" if key else ""
         cut = len(prefix)
-        norm = (prefix + text).translate(HALF)
+        raw = (prefix + text + (END if key else "")).translate(HALF)
+        norm = CODED.sub(decode, raw)
         spans = []
         for rule in self.rules:
-            found = (self.vault.hosts.find(norm, rule.allow, rule.keep) if rule.hosts
+            found = (self.vault.hosts.find(raw, rule.allow, rule.keep, self.names) if rule.hosts
                      else [(*s, None) for s in rule.find(norm)])
-            if rule.detector and rule.action == "mask":
-                found += [(*s, None) for s in self._known(rule, norm)]
+            if (rule.detector or rule.partial) and rule.action == "mask":
+                found += [(*s, None) for s in self.vault.known(rule.name, raw, 2 if rule.detector else 3)]
             for a, b, token in found:
-                a, b = max(a - cut, 0), b - cut
+                a, b = max(a - cut, 0), min(b - cut, len(text))
                 if b <= a:
                     continue
                 if rule.action == "observe":
@@ -318,11 +370,31 @@ class Masker:
         return v
 
     def body(self, v, where=""):
-        """走訪 request 本體的所有字串。欄位名稱和數字參數不動。"""
-        if isinstance(v, str):
-            return self.text(v, where)
-        if isinstance(v, list):
-            return [self.body(x, f"{where}[{i}]") for i, x in enumerate(v)]
-        if isinstance(v, dict):
-            return {k: self.body(x, f"{where}.{k}" if where else k) for k, x in v.items()}
-        return v
+        """走訪 request 本體的所有字串。欄位名稱和數字參數不動。
+
+        不用遞迴,巢狀再深也不會出錯。某個字串檢查失敗時只有那一個照原樣送,其他的照常處理。
+        """
+        root = [None]
+        stack = [(root, 0, v, where)]
+        while stack:
+            out, k, x, w = stack.pop()
+            if isinstance(x, str):
+                try:
+                    out[k] = self.text(x, w)
+                except Exception as e:
+                    out[k] = x
+                    self.errors.add(type(e).__name__)
+            elif isinstance(x, (list, dict)):
+                deep = len(w) > 200  # 位置只是給 log 看的,太長就不再加
+                tool = w.endswith("function")
+                out[k] = new = [None] * len(x) if isinstance(x, list) else dict.fromkeys(x)
+                items = [(new, i, y, w if deep else f"{w}[{i}]") for i, y in enumerate(x)] if isinstance(x, list) else \
+                    [(new, i, y, w if deep else f"{w}.{i}" if w else i) for i, y in x.items()]
+                for item in reversed(items):  # 照原本的順序處理,編號才會一致
+                    if isinstance(x, dict) and isinstance(item[2], str) and (item[1] in STRUCT or (tool and item[1] == "name")):
+                        new[item[1]] = item[2]
+                    else:
+                        stack.append(item)
+            else:
+                out[k] = x
+        return root[0]

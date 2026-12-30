@@ -74,7 +74,8 @@ def generic(words):
     if not words:
         return None
     w = "(?:" + "|".join(map(re.escape, sorted(words, key=len, reverse=True))) + r")\d{0,3}"
-    return re.compile(rf"{w}(?:[-_](?:{w}|\d{{1,3}}))*", re.I)
+    w = f"(?>{w})"  # 不回溯:db 和 db1 都在清單裡時才不會變成指數級耗時
+    return re.compile(rf"{w}(?:[-_](?>{w}|\d{{1,3}}))*", re.I)
 
 
 def norm(s):
@@ -125,7 +126,7 @@ class HostView:
 
     def __init__(self, hosts=None):
         self.map = hosts or HostMap()
-        self.used, self.seen, self.keep = set(), set(), None
+        self.used, self.seen, self.keep, self.names = set(), set(), None, []
 
     # ---- 送出前 ----
 
@@ -144,7 +145,7 @@ class HostView:
         if [x.lower() for x in sub] == ["www"]:  # 不洩漏什麼,留著給模型看;照原樣保留
             keep, sub = keep + sub, []
         n = 0  # vpn、jenkins 這類通用名稱也是。限制段數,惡意的長字串才不會拖慢
-        while self.keep and n < min(len(sub), 5) and self.keep.fullmatch(sub[n]):
+        while self.keep and n < min(len(sub), 5) and self.keep.fullmatch(sub[n]) and not any(x.search(sub[n]) for x in self.names):
             n += 1
         keep, sub = keep + sub[:n], sub[n:]
         sub = ".".join(sub)
@@ -155,9 +156,9 @@ class HostView:
         out = (codes[0] + (sep1 or sep) if sub else "") + codes[-1] + sep + "masked"
         return "".join(k + (sep1 or sep) for k in keep) + (out.upper() if upper else out)
 
-    def find(self, text, allow, keep=None):
+    def find(self, text, allow, keep=None, names=()):
         """回傳 (起點, 終點, 代號)。keep 是 generic() 的結果。"""
-        self.keep = keep
+        self.keep, self.names = keep, names
         out, taken = [], []
 
         def add(a, b, sep=".", parts=None, sep1=None):

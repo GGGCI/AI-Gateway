@@ -58,6 +58,9 @@ summary { cursor: pointer; color: var(--dim); padding: 4px 0 }
 #test { height: 100%; overflow: auto; padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-content: start }
 #test > section { min-width: 0 } #input { width: 100%; height: 300px; resize: vertical; font: 13px/1.6 var(--mono) }
 #output { min-height: 300px; margin: 0; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px }
+#edit { height: 100%; overflow: auto; padding: 16px } #edit > * { max-width: 920px }
+#edit textarea { width: 100%; height: 150px; resize: vertical; font: 13px/1.6 var(--mono) } #edit h2 { margin-bottom: 2px }
+#save { background: var(--accent); color: var(--panel); border-color: var(--accent); margin: 14px 10px 0 0 } #save:disabled { opacity: .5; cursor: default }
 #rules { grid-column: 1 / -1 } #rules .dim { font-family: var(--mono); overflow-wrap: anywhere }
 @media (max-width: 760px) {
   body { height: auto; min-height: 100vh } #logs, #test { grid-template-columns: 1fr; height: auto }
@@ -71,6 +74,7 @@ summary { cursor: pointer; color: var(--dim); padding: 4px 0 }
   <div role="tablist">
     <button role="tab" id="tab-logs" aria-controls="logs" aria-selected="true">GPU 往來</button>
     <button role="tab" id="tab-test" aria-controls="test" aria-selected="false">測試 filter</button>
+    <button role="tab" id="tab-edit" aria-controls="edit" aria-selected="false">規則</button>
   </div>
   <span class="up" id="upstream"></span>
 </header>
@@ -92,6 +96,14 @@ summary { cursor: pointer; color: var(--dim); padding: 4px 0 }
     <section><h2>GPU 會看到的內容</h2><pre id="output" aria-live="polite"></pre><div class="tags" id="testhits"></div></section>
     <section id="rules"></section>
   </div>
+  <div id="edit" role="tabpanel" aria-labelledby="tab-edit" hidden>
+    <p class="dim">一行一個。儲存後,下一個 request 就生效。</p>
+    <section><h2><label for="f-terms">公司、品牌、系統名稱</label></h2><div class="dim">出現時換成代號,不分大小寫。中文和英文名稱要各寫一行。</div><textarea id="f-terms" spellcheck="false"></textarea></section>
+    <section><h2><label for="f-keep">保留原文的通用名稱</label></h2><div class="dim">vpn.acme.com 會變成 vpn.tXXXXXX.masked。不要放看得出是哪家公司的字。</div><textarea id="f-keep" spellcheck="false"></textarea></section>
+    <section><h2><label for="f-allow">不替換的網域</label></h2><div class="dim">這些網域和子網域會原樣送到 GPU。不要放測試目標。</div><textarea id="f-allow" spellcheck="false"></textarea></section>
+    <button id="save" disabled>儲存</button><button id="undo" hidden>放棄修改</button>
+    <span id="saved" role="status"></span>
+  </div>
 </main>
 <script>
 const $ = id => document.getElementById(id)
@@ -105,8 +117,11 @@ function el(tag, cls, ...kids) {
   e.append(...kids.filter(k => k != null))
   return e
 }
+// token 在網址的 # 後面,不會送到伺服器。localStorage 分 port,同一台的 Artex 讀不到
+const given = new URLSearchParams(location.hash.slice(1)).get('token')
+if (given) { localStorage.setItem('gw_ui', given); history.replaceState(null, '', '/') }
 async function api(path, opt) {
-  const r = await fetch(path, opt)
+  const r = await fetch(path, { ...opt, headers: { 'X-UI-Token': localStorage.getItem('gw_ui') || '' } })
   if (!r.ok) throw new Error(r.status === 401 ? '登入失效,請用啟動時印出的網址重新開啟。' : 'HTTP ' + r.status)
   return r.json()
 }
@@ -181,7 +196,7 @@ function renderList(rows) {
   $('list').replaceChildren(...rows.map(r => {
     const t = new Date(r.ts * 1000)
     const day = t.toDateString() === new Date().toDateString() ? '' : `${t.getMonth() + 1}/${t.getDate()} `
-    const tag = r.status === 'ok' ? null : el('span', 'tag ' + (r.status === 'blocked' ? 'block' : r.status), STATUS[r.status])
+    const tag = r.status === 'ok' ? (r.error?.startsWith('檢查出錯') ? el('span', 'tag error', '沒檢查') : null) : el('span', 'tag ' + (r.status === 'blocked' ? 'block' : r.status), STATUS[r.status])
     const b = el('button', 'row',
       el('div', 'line', el('span', 'num', day + t.toLocaleTimeString('zh-TW', { hour12: false })), tag,
         el('span', 'r num dim', r.ms == null ? '' : r.ms + ' ms')),
@@ -229,7 +244,7 @@ async function loadRules() {
   try {
     const d = await api('/api/rules')
     $('upstream').textContent = 'GPU:' + d.upstream
-    alertText('rules', d.error ? '規則檔有錯,目前沿用上一版:' + d.error : '')
+    alertText('rules', d.error ? (d.rules.length ? '規則檔有錯,目前沿用上一版:' : '規則檔有錯,目前沒有任何過濾,原文會直接送出:') + d.error : '')
     const key = JSON.stringify(d)
     if (key === ruleKey) return
     ruleKey = key
@@ -239,9 +254,40 @@ async function loadRules() {
     $('rule').value = labels[keep] ? keep : ''
     $('rules').replaceChildren(el('h2', '', '目前的規則'),
       el('div', 'tags', ...d.rules.map(r => el('span', 'tag ' + r.action, `${r.label}:${ACTION[r.action]}`))),
-      el('p', 'dim', '編輯 ' + d.path + ',存檔就生效'))
+      el('p', 'dim', '名稱清單在「規則」分頁改,其他規則編輯 ' + d.path))
+    fillLists(d.lists)
     if ($('input').value) runTest()
-  } catch (e) { alertText('net', '更新失敗:' + e.message) }
+  } catch (e) { alertText('rules', '讀不到規則:' + e.message) }
+}
+const LISTS = ['terms', 'keep', 'allow']
+let lists = null, dirty = false
+const lines = id => $('f-' + id).value.split('\n').map(s => s.trim()).filter(Boolean)
+function fillLists(next, force) {
+  if (dirty && !force) return  // 正在編輯時不要蓋掉
+  lists = next
+  dirty = false
+  for (const k of LISTS) {
+    $('f-' + k).value = (lists?.[k] || []).join('\n')
+    $('f-' + k).disabled = !lists?.[k]
+    $('f-' + k).closest('section').hidden = !lists?.[k]
+  }
+  $('save').disabled = true
+  $('undo').hidden = true
+}
+async function save() {
+  $('save').disabled = true
+  $('saved').textContent = '儲存中…'
+  const lock = on => LISTS.forEach(k => { $('f-' + k).disabled = on || !lists?.[k] })
+  lock(true)  // 儲存途中打的字會被蓋掉
+  try {
+    const body = { version: lists.version }
+    for (const k of LISTS) if (lists[k]) body[k] = lines(k)
+    const d = await api('/api/rules', { method: 'POST', body: JSON.stringify(body) })
+    if (!d.lists) { $('saved').textContent = '沒有儲存:' + d.error; lock(false); $('save').disabled = false; return }
+    fillLists(d.lists, true)
+    $('saved').textContent = '已儲存並生效'
+    loadRules()
+  } catch (e) { $('saved').textContent = '沒有儲存:' + e.message; lock(false); $('save').disabled = false }
 }
 let seq = 0
 async function runTest() {
@@ -257,10 +303,14 @@ async function runTest() {
   } catch (e) { alertText('net', '測試失敗:' + e.message) }
 }
 function show(name) {
-  for (const t of ['logs', 'test']) { $(t).hidden = t !== name; $('tab-' + t).setAttribute('aria-selected', t === name) }
+  for (const t of ['logs', 'test', 'edit']) { $(t).hidden = t !== name; $('tab-' + t).setAttribute('aria-selected', t === name) }
 }
 $('tab-logs').onclick = () => show('logs')
 $('tab-test').onclick = () => show('test')
+$('tab-edit').onclick = () => show('edit')
+for (const k of LISTS) $('f-' + k).oninput = () => { dirty = true; $('save').disabled = false; $('undo').hidden = false; $('saved').textContent = '' }
+$('save').onclick = save
+$('undo').onclick = () => { dirty = false; ruleKey = ''; $('saved').textContent = ''; loadRules() }
 $('status').append(new Option('所有狀態', ''), ...Object.entries(STATUS).map(([k, v]) => new Option(v, k)))
 let timer
 $('q').oninput = () => { clearTimeout(timer); timer = setTimeout(refresh, 200) }

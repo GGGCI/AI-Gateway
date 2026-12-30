@@ -39,15 +39,22 @@ NOTE = """
 - 需要雜湊、簽章、壓縮或計算長度(如 Content-Length)時,讓指令在執行時用程式計算,不要自己先算好。"""
 
 
-def add_note(messages):
+NOTE_NAMES = """
+
+[代號] <類別_編號> 形式的角括號代號(類別是 API_KEY、TW_ID 這類)代表已隱藏的真實值,不是要你填寫的欄位。
+- 需要用到時連同角括號一字不差照抄,工具執行前會自動換回真實值。不要猜測或自創編號。
+- 需要解碼、雜湊、簽章或計算長度時,讓指令在執行時用程式處理,不要自己先算好。"""
+
+
+def add_note(messages, note=NOTE):
     for m in messages:
         if m.get("role") in ("system", "developer"):
             if isinstance(m.get("content"), list):
-                m["content"].append({"type": "text", "text": NOTE.strip()})
+                m["content"].append({"type": "text", "text": note.strip()})
             else:
-                m["content"] = (m.get("content") or "") + NOTE
+                m["content"] = (m.get("content") or "") + note
             return
-    messages.insert(0, {"role": "system", "content": NOTE.strip()})
+    messages.insert(0, {"role": "system", "content": note.strip()})
 
 
 def is_json(s):
@@ -68,6 +75,7 @@ class Proxy:
         self.hosts = hosts or HostMap()
         up = cfg["upstream"]
         self.url = up["base_url"].rstrip("/")
+        self.passthrough = bool(up.get("passthrough_key"))  # key 由後面的 gateway 檢查,這裡不用存
         headers = {"Authorization": f"Bearer {up['api_key']}"} if up.get("api_key") else {}
         # trust_env=False:不走環境變數裡的 proxy
         self.http = httpx.AsyncClient(
@@ -82,9 +90,14 @@ class Proxy:
 
     def agent(self, request):
         got = request.headers.get("authorization", "").removeprefix("Bearer ").strip().encode()
+        if self.passthrough:
+            return "artex" if got else None
         for name, key in self.cfg["agents"].items():
             if key and hmac.compare_digest(got, key.encode()):
                 return name
+
+    def key_header(self, request):
+        return {"Authorization": request.headers["authorization"]} if self.passthrough else {}
 
     def vault(self, agent, session):
         # 沒給 session 就每個 request 一張表。Agent 每次重送完整歷史,編號順序自然一致。
@@ -101,7 +114,7 @@ class Proxy:
         if not self.agent(request):
             return error(401, "gateway key 不正確", "unauthorized", trace)
         try:
-            r = await self.http.get(f"{self.url}/models")
+            r = await self.http.get(f"{self.url}/models", headers=self.key_header(request))
             return JSONResponse(r.json(), r.status_code)
         except (httpx.HTTPError, ValueError) as e:
             return error(502, upstream_error(e), "upstream_error", trace)
@@ -117,35 +130,53 @@ class Proxy:
             messages = body["messages"]
             if not all(isinstance(m, dict) for m in messages):
                 raise TypeError
-        except (ValueError, KeyError, TypeError):
+            text = json.dumps(body, ensure_ascii=False)
+        except (ValueError, KeyError, TypeError, RecursionError):
             return error(400, "request 不是正確的 chat completions JSON", "bad_request", trace)
 
         session = request.headers.get("x-session-id")
         vault = self.vault(agent, session).for_request()
         sent = {k: v for k, v in body.items() if k not in DROP}
         model = sent.pop("model", None)
-        masker = Masker(self.rules.rules, vault, json.dumps(sent, ensure_ascii=False))
-        async with self.masking:  # 模型推論要時間,放到 thread 才不會卡住其他連線
-            sent = {"model": model, **await asyncio.to_thread(masker.run, masker.body, sent)}
+        hits, blocked, failed, rules = [], [], None, None
+        try:
+            rules = self.rules.rules
+            if not rules:
+                raise ValueError(f"規則檔有錯:{self.rules.error}")
+            masker = Masker(rules, vault, text)
+            async with self.masking:  # 模型推論要時間,放到 thread 才不會卡住其他連線
+                sent = {"model": model, **await asyncio.to_thread(masker.run, masker.body, sent)}
+            hits, blocked = masker.hits, [h["label"] for h in masker.blocked]
+            if masker.errors:
+                failed = f"檢查出錯,有一部分原文直接放行:{', '.join(sorted(masker.errors))}"
+        except Exception as e:  # 照使用者的決定:檢查出錯時放行,不讓 Artex 中斷
+            failed = f"檢查出錯,原文已直接放行:{type(e).__name__}" + (f" {e}" if rules == [] else "")
+            sent = {"model": model, **sent}
+        if failed:
+            print(f"{trace} {failed}", flush=True)
         stream = bool(body.get("stream"))
-        row = dict(id=trace, agent=agent, session=session, model=model, stream=stream, hits=masker.hits)
+        row = dict(id=trace, agent=agent, session=session, model=model, stream=stream, hits=hits)
 
-        blocked = [h["label"] for h in masker.blocked]
         media = sorted({str(p.get("type")) for m in messages if isinstance(m.get("content"), list)
                         for p in m["content"] if isinstance(p, dict)} - TEXT_PARTS)
         if media and not self.cfg["gateway"].get("allow_media", False):
             blocked.append(f"filter 看不懂的內容類型({', '.join(media)})")
         if blocked:
             why = "已擋下,沒有送到 GPU:" + "、".join(dict.fromkeys(blocked))
-            self.store.add(**row, status="blocked", http=403, ms=self.ms(start), error=why, request=sent)
+            self.store.add(**row, status="blocked", http=403, ms=self.ms(start), error=why,
+                           request={"model": model, "messages": []} if failed else sent)
             return error(403, why, "blocked_by_filter", trace)
 
         if vault.hosts.used:
             add_note(sent["messages"])
+        if any(str(h["placeholder"]).startswith("<") for h in row["hits"]):
+            add_note(sent["messages"], NOTE_NAMES)
         sent = clean(sent)
-        self.store.add(**row, status="pending", request=sent)
+        # 沒檢查過的內容可能有真實的 key,不寫進 log
+        self.store.add(**row, status="pending", error=failed, request={"model": model, "messages": []} if failed else sent)
         json_mode = (body.get("response_format") or {}).get("type") in ("json_object", "json_schema")
-        call = Call(self, trace, start, vault, json_mode, {"X-Session-Id": session} if session else {})
+        call = Call(self, trace, start, vault, json_mode,
+                    {**({"X-Session-Id": session} if session else {}), **self.key_header(request)}, failed)
         return await call.respond(sent, request)
 
     @staticmethod
@@ -172,7 +203,8 @@ class Call:
     KEEPALIVE = 10  # 秒
     REWRITES = 2
 
-    def __init__(self, proxy, trace, start, vault, json_mode, up_headers):
+    def __init__(self, proxy, trace, start, vault, json_mode, up_headers, failed=None):
+        self.failed = failed
         self.p, self.trace, self.start, self.vault, self.json_mode = proxy, trace, start, vault, json_mode
         self.up_headers = {"Content-Type": "application/json", **up_headers}
         self.headers = {"X-Trace-Id": trace}
@@ -220,8 +252,16 @@ class Call:
                         usage[k] = usage.get(k, 0) + v
                 if usage:
                     data["usage"] = {**(data.get("usage") or {}), **usage}
-                bad = self.bad_calls(data)
+                try:
+                    bad, wrong_host = self.bad_calls(data)
+                except Exception as e:
+                    note = f"檢查回覆時出錯,已照原樣交給 agent:{type(e).__name__}"
+                    break
                 if not bad:
+                    break
+                last = n == self.REWRITES or len(data["choices"]) != 1
+                if last and not wrong_host:  # 只是 key 或名稱的代號寫錯,指令頂多失敗,照樣交出去
+                    note = f"模型寫出無法還原的代號({', '.join(bad)}),已照原樣交給 agent"
                     break
                 if len(data["choices"]) != 1:
                     note = f"模型寫出無法還原的代號({', '.join(bad)})"
@@ -231,7 +271,7 @@ class Call:
                 msg = data["choices"][0]["message"]
                 sent = {**sent, "messages": [*sent["messages"], {**msg, "role": "assistant"}, *(
                     {"role": "tool", "tool_call_id": tc.get("id"), "content":
-                     f"未執行:參數裡的主機代號 {', '.join(bad)} 無法還原。請照抄對話中出現過的完整代號,不要改寫,然後重新呼叫工具。"}
+                     f"未執行:參數裡的代號 {', '.join(bad)} 無法還原。請照抄對話中出現過的完整代號,不要改寫,然後重新呼叫工具。"}
                     for tc in msg["tool_calls"])]}
             else:
                 note += ",仍未改善"
@@ -249,7 +289,11 @@ class Call:
             self.finish("aborted", data, error="agent 中途斷線")
             raise
         self.finish("ok", data, http=200, error=note)
-        out = self.restore(data)
+        try:
+            out = self.restore(data)
+        except Exception as e:  # 還原出錯也照樣交給 agent
+            print(f"{self.trace} 還原出錯:{type(e).__name__}", flush=True)
+            out = data
         if sent.get("stream"):
             return Response("".join(sse(out)), 200, self.headers, "text/event-stream")
         return JSONResponse(out, 200, self.headers)
@@ -294,21 +338,30 @@ class Call:
 
     def bad_calls(self, data):
         """Tool call 參數還原後仍有殘留的代號。交出去會打錯或默默失敗。"""
-        left = set()
+        left, hosts = set(), set()
         for c in data.get("choices") or []:
             for tc in (c.get("message") or {}).get("tool_calls") or []:
                 args = (tc.get("function") or {}).get("arguments") or ""
                 if c.get("finish_reason") == "length" and not is_json(args):
                     continue  # 被長度上限截斷,本來就不能執行。照原樣交給 agent 處理
-                left |= self.vault.hosts.leftover(self.vault.restore_args(args))
-        return sorted(left)
+                out = self.vault.restore_args(args)
+                hosts |= self.vault.hosts.leftover(out)
+                left |= self.vault.altered(args) & self.vault.altered(out)
+        return sorted(left | hosts), bool(hosts)
 
     def finish(self, status, response=None, **extra):
         names = [tc["function"]["name"] for c in (response or {}).get("choices") or []
                  for tc in (c.get("message") or {}).get("tool_calls") or [] if (tc.get("function") or {}).get("name")] \
             if isinstance(response, dict) else []
+        if self.failed:
+            extra["error"] = "。".join(x for x in (self.failed, extra.get("error")) if x)
+            response = None
+        try:
+            left = self.vault.unknown(json.dumps(response, ensure_ascii=False))
+        except Exception:
+            left = []
         self.p.store.update(self.trace, status=status, ms=self.p.ms(self.start), response=response, ttft_ms=self.ttft,
-                            unrestored=self.vault.unknown(json.dumps(response, ensure_ascii=False)), tools=names, **extra)
+                            unrestored=left, tools=names, **extra)
 
     def restore(self, v, key=""):
         if isinstance(v, str):

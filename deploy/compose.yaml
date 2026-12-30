@@ -46,7 +46,6 @@ services:
       - ./run/agentgateway.yaml:/etc/agentgateway.yaml:ro
       - agentgateway-data:/data   # 用 volume:SQLite 放在 Mac 的共用資料夾會不穩
     networks: [gpu, gpu-out]
-    ports: ["127.0.0.1:15000:15000"]
 
   filter:
     <<: *locked
@@ -57,10 +56,10 @@ services:
       - ./run/filter:/conf:ro
       - filter-data:/conf/data
       # 掛整個資料夾:編輯器存檔會換掉檔案,只掛單一檔案的話容器看不到新內容
-      - ./rules:/rules:ro
+      - ./rules:/rules
       - ./run/net:/net:ro
     networks: {llm: {ipv4_address: 172.31.253.11}, gpu: {}, ui: {}}
-    ports: ["127.0.0.1:8081:8081"]
+    ports: ["127.0.0.1:8081:8081", "127.0.0.1:15000:15000"]   # 15000 是 agentgateway 的頁面,經過 filter 擋掉外來網頁
     depends_on: [agentgateway]
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2)"]

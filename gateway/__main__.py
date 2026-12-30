@@ -11,7 +11,7 @@ from .filters import RuleFile
 from .hosts import HostMap, base_of
 from .proxy import Proxy
 from .store import Store
-from .ui import make_ui
+from .ui import make_proxy, make_ui
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -64,14 +64,18 @@ async def main():
     if targets:  # 先登記測試目標,第一次出現時不管寫成什麼樣子都認得
         for name in json.loads(Path(targets).read_text("utf-8"))["hosts"]:
             hosts.get("t", base_of(name.split(".")))
+    if admin := cfg.get("admin_proxy"):
+        apps_extra = [(make_proxy(admin["upstream"]), admin)]
+    else:
+        apps_extra = []
     store = Store(path.parent / "data" / "log.db", cfg["log"]["max_rows"])
     gw, ui = cfg["gateway"], cfg["ui"]
-    apps = [(Proxy(cfg, rules, store, hosts).app, gw), (make_ui(cfg, rules, store, hosts), ui)]
+    apps = [(Proxy(cfg, rules, store, hosts).app, gw), (make_ui(cfg, rules, store, hosts), ui), *apps_extra]
     # access log 關掉,網址裡的 token 才不會印出來
     servers = [uvicorn.Server(uvicorn.Config(a, host=c["host"], port=c["port"], log_level="warning", access_log=False))
                for a, c in apps]
     print(f"Gateway  http://{gw['host']}:{gw['port']}/v1   → {cfg['upstream']['base_url']}\n"
-          f"Log 介面 http://{ui['host']}:{ui['port']}/?token={ui['token']}\n"
+          f"Log 介面 http://{ui['host']}:{ui['port']}/#token={ui['token']}\n"
           f"Agent key 在 {path} 的 [agents]", flush=True)
     await asyncio.gather(*(s.serve() for s in servers))
 

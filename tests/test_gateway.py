@@ -144,7 +144,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         r = await self.post(f"我是{ID}", user="someone")
         self.assertIn(f"我是{ID}", r.json()["choices"][0]["message"]["content"])
         wire = json.loads(self.seen[0].content)
-        self.assertEqual(wire["messages"][0]["content"], "我是<TW_ID_1>")
+        self.assertEqual(wire["messages"][-1]["content"], "我是<TW_ID_1>")
         self.assertNotIn("user", wire)
         self.assertEqual(self.seen[0].headers["authorization"], "Bearer up")
         row = self.store.get(r.headers["x-trace-id"])
@@ -187,7 +187,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         h = {"X-Session-Id": "s1"}
         await self.post(ID, h)
         await self.post(f"B123456780 {ID}", h)
-        self.assertTrue(json.loads(self.seen[1].content)["messages"][0]["content"].endswith("<TW_ID_1>"))
+        self.assertTrue(json.loads(self.seen[1].content)["messages"][-1]["content"].endswith("<TW_ID_1>"))
 
     async def test_auth_prune_and_upstream_down(self):
         self.assertEqual((await self.post("x", {"Authorization": "Bearer no"})).status_code, 401)

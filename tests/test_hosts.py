@@ -18,7 +18,7 @@ from gateway.hosts import HostMap  # noqa: E402
 from gateway.proxy import Proxy  # noqa: E402
 from gateway.store import Store  # noqa: E402
 
-RULES = RuleFile(ROOT / "rules-artex.toml")
+RULES = RuleFile(ROOT / "rules-hosts.toml")
 SHIPPED_KEEP = RULES.rules[0].keep
 RULES.rules[0].keep = None  # 其他測試要驗證遮蔽,範例名稱裡有 nas、api
 TOKEN = re.compile(r"(?:s[b-z2-9]{6}\.)?t[b-z2-9]{6}\.masked")
@@ -190,7 +190,7 @@ class Mask(unittest.TestCase):
 
 class Rules(unittest.TestCase):
     def test_empty_or_misspelled_file_is_an_error(self):
-        good = (ROOT / "rules-artex.toml").read_text("utf-8")
+        good = (ROOT / "rules-hosts.toml").read_text("utf-8")
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "r.toml"
             p.write_text(good, "utf-8")
@@ -199,8 +199,8 @@ class Rules(unittest.TestCase):
                 p.write_text(bad, "utf-8")
                 self.assertEqual([r.name for r in rf.rules], ["HOST"])
                 self.assertTrue(rf.error)
-                with self.assertRaises(SystemExit):
-                    RuleFile(p)
+                broken = RuleFile(p)  # 出錯時放行,但一定要看得到錯誤
+                self.assertEqual((broken.rules, bool(broken.error)), ([], True))
 
 
 class Wire(unittest.IsolatedAsyncioTestCase):

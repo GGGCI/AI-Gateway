@@ -23,7 +23,11 @@ def resolve(name):
 
 
 nets, hosts, zones = [], {}, []
-for n, line in enumerate(open("/targets.txt", encoding="utf-8"), 1):
+try:
+    lines = open("/targets.txt", encoding="utf-8-sig").read().splitlines()
+except UnicodeDecodeError:
+    die("不是 UTF-8 編碼,請另存成 UTF-8")
+for n, line in enumerate(lines, 1):
     words = line.split("#")[0].split()
     if not words:
         continue

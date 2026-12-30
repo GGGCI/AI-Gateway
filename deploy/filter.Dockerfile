@@ -6,4 +6,5 @@ RUN pip install --no-cache-dir "starlette>=0.40" "uvicorn>=0.30" "httpx>=0.27"
 RUN mkdir -p /conf && mkdir -m 1777 /conf/data
 COPY gateway/ gateway/
 COPY mock_gpu.py .
+RUN chmod -R a+rX /app   # 用 umask 077 下載的原始碼,容器裡的使用者會讀不到
 CMD ["python", "-m", "gateway"]
