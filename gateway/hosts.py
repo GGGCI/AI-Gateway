@@ -69,6 +69,14 @@ def allowed(host, allow):
     return any(host == d or host.endswith("." + d) for d in allow)
 
 
+def generic(words):
+    """比對整段都由通用字組成的名稱:vpn、mail01、dev-api。hr-portal 只要有一個字不在清單裡就不算。"""
+    if not words:
+        return None
+    w = "(?:" + "|".join(map(re.escape, sorted(words, key=len, reverse=True))) + r")\d{0,3}"
+    return re.compile(rf"{w}(?:[-_](?:{w}|\d{{1,3}}))*", re.I)
+
+
 def norm(s):
     return re.sub(r"[._-]", ".", s)
 
@@ -117,14 +125,14 @@ class HostView:
 
     def __init__(self, hosts=None):
         self.map = hosts or HostMap()
-        self.used, self.seen = set(), set()
+        self.used, self.seen, self.keep = set(), set(), None
 
     # ---- 送出前 ----
 
     def _token(self, parts, sep, var=False, sep1=None):
         """parts 是照原文大小寫切開的各段,var 表示前面有 $(shell 變數)。"""
         keep = []
-        while len(parts) > 2 and (var or SLOT.fullmatch(parts[0])) and not is_suffix([x.lower() for x in parts[1:]]):
+        while len(keep) < 5 and len(parts) > 2 and (var or SLOT.fullmatch(parts[0])) and not is_suffix([x.lower() for x in parts[1:]]):
             keep.append(parts[0])
             parts, var = parts[1:], False
         upper = "".join(parts).isupper()
@@ -135,6 +143,10 @@ class HostView:
         sub = parts[:len(parts) - base.count(".") - 1]
         if [x.lower() for x in sub] == ["www"]:  # 不洩漏什麼,留著給模型看;照原樣保留
             keep, sub = keep + sub, []
+        n = 0  # vpn、jenkins 這類通用名稱也是。限制段數,惡意的長字串才不會拖慢
+        while self.keep and n < min(len(sub), 5) and self.keep.fullmatch(sub[n]):
+            n += 1
+        keep, sub = keep + sub[:n], sub[n:]
         sub = ".".join(sub)
         codes = ([self.map.get("s", sub.lower() if upper else sub)] if sub else []) + [self.map.get("t", base)]
         self.used.update(codes)
@@ -143,8 +155,9 @@ class HostView:
         out = (codes[0] + (sep1 or sep) if sub else "") + codes[-1] + sep + "masked"
         return "".join(k + (sep1 or sep) for k in keep) + (out.upper() if upper else out)
 
-    def find(self, text, allow):
-        """回傳 (起點, 終點, 代號)。"""
+    def find(self, text, allow, keep=None):
+        """回傳 (起點, 終點, 代號)。keep 是 generic() 的結果。"""
+        self.keep = keep
         out, taken = [], []
 
         def add(a, b, sep=".", parts=None, sep1=None):

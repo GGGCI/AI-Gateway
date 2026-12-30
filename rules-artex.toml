@@ -8,6 +8,20 @@ label = "網域"
 action = "mask"
 detector = "hosts"
 allow = ["example.com", "github.com", "githubusercontent.com", "w3.org", "schema.org", "owasp.org", "mitre.org", "nist.gov", "cve.org"]
+# 子網域裡的通用名稱照原樣送,讓模型知道是哪一類系統:vpn.acme.com -> vpn.tXXXXXX.masked。
+# 整段都是清單裡的字才保留,可以加數字或用 - 連接(mail01、dev-api);hr-portal 會整段換掉。
+# 不要放看得出是哪家公司的字。
+keep = [
+  "www", "web", "admin", "portal", "login", "sso", "auth", "oauth", "idp", "api", "app", "apps", "gateway", "gw",
+  "vpn", "remote", "rdp", "ssh", "sftp", "ftp", "proxy", "lb", "waf", "fw", "firewall", "bastion", "jump",
+  "mail", "webmail", "smtp", "imap", "pop", "mx", "exchange", "owa", "autodiscover",
+  "dns", "ns", "dc", "ad", "ldap", "adfs", "ntp", "dhcp",
+  "dev", "test", "qa", "uat", "sit", "stg", "stage", "staging", "prod", "demo", "sandbox", "beta", "old", "new", "backup", "internal", "ext",
+  "db", "sql", "mysql", "postgres", "oracle", "mssql", "mongo", "redis", "elastic", "kibana", "kafka", "rabbitmq", "minio", "s3",
+  "jenkins", "gitlab", "git", "gitea", "svn", "jira", "confluence", "wiki", "nexus", "sonar", "harbor", "registry", "docker", "k8s", "ci",
+  "grafana", "prometheus", "zabbix", "nagios", "monitor", "status", "log", "logs", "splunk", "vcenter", "esxi", "phpmyadmin", "tomcat",
+  "cdn", "static", "assets", "img", "images", "media", "files", "file", "upload", "download", "docs", "m", "mobile", "nas", "print", "server", "srv", "host",
+]
 
 # 公司、品牌、系統名稱:網頁標題和內文會出現,上面的規則抓不到。填好後拿掉註解。
 # [[rule]]

@@ -13,12 +13,14 @@ import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from gateway.filters import Masker, RuleFile, Vault  # noqa: E402
+from gateway.filters import Masker, RuleFile, Vault, parse_rules  # noqa: E402
 from gateway.hosts import HostMap  # noqa: E402
 from gateway.proxy import Proxy  # noqa: E402
 from gateway.store import Store  # noqa: E402
 
 RULES = RuleFile(ROOT / "rules-artex.toml")
+SHIPPED_KEEP = RULES.rules[0].keep
+RULES.rules[0].keep = None  # 其他測試要驗證遮蔽,範例名稱裡有 nas、api
 TOKEN = re.compile(r"(?:s[b-z2-9]{6}\.)?t[b-z2-9]{6}\.masked")
 
 
@@ -140,6 +142,28 @@ class Mask(unittest.TestCase):
         self.assertNotIn("NAS", out)
         self.assertEqual(v.restore(out), "ffuf -u https://FUZZ.zebrabank.com/ ; curl https://$Sub.zebrabank.com ; nas NAS.zebrabank.com")
 
+    def test_generic_names_are_kept(self):
+        rule = parse_rules({"rule": [{"name": "HOST", "action": "mask", "detector": "hosts", "keep": ["admin", "vpn", "dev", "api", "mail"]}]})
+        for text, shown in (
+            ("https://vpn.acme.com/", "https://vpn.T/"), ("mail01.acme.com", "mail01.T"), ("dev-api.acme.com.tw", "dev-api.T"),
+            ("admin.dev.acme.com", "admin.dev.T"), ("VPN.ACME.COM", "VPN.T"), (r"https://vpn\.acme\.com", r"https://vpn\.T"),
+            ("https://vpn%2eacme.com/", "https://vpn%2eT/"), ("hr-api.acme.com", "S.T"), ("admin.taipei.acme.com", "admin.S.T"),
+            ("taipei.admin.acme.com", "S.T"), ("adminacme.acme.com", "S.T"), ("https://vpn.com/", "https://T/")):
+            v = Vault()
+            out = Masker(rule, v).text(text)
+            code = re.compile(r"(?:s[b-z2-9]{6}(\\?\.))?t[b-z2-9]{6}\\?\.masked", re.I)
+            self.assertEqual(code.sub(lambda m: "S.T" if m[1] else "T", out), shown, out)
+            self.assertNotRegex(out.lower(), "acme|taipei")
+            self.assertEqual(v.restore(out), text)
+        with self.assertRaises(ValueError):
+            parse_rules({"rule": [{"name": "HOST", "action": "mask", "detector": "hosts", "keep": ["a.b"]}]})
+
+    def test_shipped_keep_list(self):
+        for name in ("jenkins", "vpn2", "dev-api", "k8s", "WWW"):
+            self.assertTrue(SHIPPED_KEEP.fullmatch(name), name)
+        for name in ("ebank", "hr-portal", "acme", "taipei", "acmevpn", "vpn-acme"):
+            self.assertFalse(SHIPPED_KEEP.fullmatch(name), name)
+
     def test_joined_code_is_not_another_domain(self):
         out, v = mask("ebank.acme.com")
         bad = out.replace(".", "-", 1)
@@ -148,10 +172,11 @@ class Mask(unittest.TestCase):
 
     def test_speed_hostile_page(self):
         import time
-        for text in ("ab.com." * 30000, "DC=a," * 40000, "ab.com-" * 30000, "https://a.b.com\\." * 10000, "x.ab.com_" * 20000):
+        for text in ("ab.com." * 30000, "DC=a," * 40000, "ab.com-" * 30000, "https://a.b.com\\." * 10000, "x.ab.com_" * 20000, "api." * 50000 + "b.com",
+                     "FUZZ." * 40000 + "b.com", "dev-" * 50000 + "x.b.com"):
             v = mask("ab.com b.com")[1]
             t = time.process_time()
-            v.hosts.find(text, ())
+            v.hosts.find(text, (), SHIPPED_KEEP)
             self.assertLess(time.process_time() - t, 6, text[:20])
 
     def test_speed(self):

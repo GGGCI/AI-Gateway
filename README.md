@@ -74,6 +74,40 @@ Artex 的「LLM 配置」頁這樣填(不用改 Artex 程式):
 
 ### 和 Artex 一起啟動(deploy/)
 
+需要 Docker 28 以上(含 Compose)和約 10 GB 空間。x86_64 和 arm64 都用同一個指令:
+
+```
+deploy/up.sh
+```
+
+第一次會自動產生 key、下載 Artex 原始碼(已經有就不下載)、建置映像並啟動全部容器。還沒填目標也能啟動,只是連不到任何主機。接著:
+
+```
+nano deploy/targets.txt    # 一行一個目標:IP、網段、網域,或「網域 IP」
+deploy/up.sh               # 改過目標或 .env、重開機後都重跑這個
+```
+
+- 接真的 GPU:改 `config.yaml` 最下面的 `baseUrl`
+
+### 接 Artex
+
+Artex 的「LLM 配置」頁這樣填(不用改 Artex 程式):
+
+| 欄位 | 值 |
+|---|---|
+| 格式 | `openai`(`openai-responses` 經 gateway 串流會收到空回覆,`anthropic` 的 key 會被擋) |
+| Base URL | `http://127.0.0.1:8080/v1`(filter,再由它轉給 agentgateway) |
+| API key | `config.toml` 裡 `[agents]` 的 `artex` |
+| Session header | `X-Session-Id`(log 可依 Artex 會話分組) |
+
+- 每一個 LLM 配置(含備援)都要指到 filter,漏掉的會直連。
+- Artex 用 Docker 跑的話,容器裡的 127.0.0.1 不是這台主機,`bindAddress` 和 Base URL 要另外調。
+- 網路搜尋、MCP、通知、更新檢查不是 LLM 流量,不經過 gateway。
+
+已知限制(v1.8.1 實測):內建 regex guard 不處理 tool call 參數和 tool 說明;串流回覆的 guard 只能放行或擋下,不能改寫。
+
+### 和 Artex 一起啟動(deploy/)
+
 ```
 nano deploy/targets.txt    # 一行一個目標:IP、網段、網域,或「網域 IP」
 deploy/up.sh               # 建置並啟動,不用 sudo。改過目標或 .env、重開機後都重跑這個
@@ -84,7 +118,7 @@ deploy/up.sh               # 建置並啟動,不用 sudo。改過目標或 .env�
 - LLM 位址鎖在資料庫(`deploy/pg/init.sh`),在 Artex 介面改成別的位址會存檔失敗。
 - DNS 只處理目標網域和它的子網域,其他一律拒絕,看 `docker compose logs dns`(在 `deploy/` 執行)。
 - 停止:在 `deploy/` 執行 `docker compose --profile mock down`。資料會保留。
-- 規則檔是 `deploy/rules/rules-artex.toml`。`deploy/run/` 裡有真實網域和 key,不要外傳。
+- 規則檔是 `deploy/rules/rules-artex.toml`。`deploy/run/` 有 key 和目標,真實網域對照表和 log 在 Docker volume 裡,都不要外傳。
 - agentgateway 的 log 超過 300 MB 時,下次執行 `up.sh` 會換新檔,只留一份舊的。
 
 限制:
@@ -99,6 +133,7 @@ deploy/up.sh               # 建置並啟動,不用 sudo。改過目標或 .env�
 
 - `targets.txt` 裡的網域會先登記,少見的網域結尾、檔名裡的 `acme_com` 也認得。編碼過或拆開的仍然認不出來。
 - `ebank.bank.com.tw` 會變成 `sXXXXXX.tXXXXXX.masked`(隨機碼),交給 Artex 前還原。IP、路徑、參數不動。
+- 子網域裡的通用名稱保留原文:`vpn.acme.com` 變成 `vpn.tXXXXXX.masked`。清單是規則檔的 `keep`,整段都是清單裡的字才保留,`hr-portal` 這種會整段換掉。
 - 只還原「這次 request 換過」的代號,其他任務的代號不會還原。
 - Tool call 還原後仍有殘留代號時不會交給 Artex,會請模型重寫,最多 2 次,再不行就回 422。
 - 回覆會收完整則才送出,所以 Artex 看不到逐字輸出;等待時每 10 秒送一次 keep-alive。

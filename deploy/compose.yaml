@@ -41,10 +41,10 @@ services:
   agentgateway:
     <<: *locked
     image: artex-gateway/agentgateway:local
-    build: {context: .., dockerfile: deploy/agentgateway.Dockerfile}
+    build: {context: net, dockerfile: ../agentgateway.Dockerfile}
     volumes:
       - ./run/agentgateway.yaml:/etc/agentgateway.yaml:ro
-      - ./run/agentgateway:/data
+      - agentgateway-data:/data   # 用 volume:SQLite 放在 Mac 的共用資料夾會不穩
     networks: [gpu, gpu-out]
     ports: ["127.0.0.1:15000:15000"]
 
@@ -54,7 +54,8 @@ services:
     build: {context: .., dockerfile: deploy/filter.Dockerfile}
     environment: {GATEWAY_CONFIG: /conf/config.toml, GATEWAY_RULES: /rules/rules-artex.toml, GATEWAY_TARGETS: /net/net.json}
     volumes:
-      - ./run/filter:/conf
+      - ./run/filter:/conf:ro
+      - filter-data:/conf/data
       # 掛整個資料夾:編輯器存檔會換掉檔案,只掛單一檔案的話容器看不到新內容
       - ./rules:/rules:ro
       - ./run/net:/net:ro
@@ -122,8 +123,19 @@ services:
     restart: "no"
     network_mode: "service:guard"
     command: ["python", "/app/probe.py"]
-    environment: {PROBE: "${PROBE:-}"}
-    volumes: ["./net:/app:ro"]
+    environment: {AGW_IPS: "${AGW_IPS:-}"}
+    volumes: ["./net:/app:ro", "./run/net:/net:ro"]
+
+  # up.sh 用它解析 targets.txt,主機就不用裝 python
+  targets:
+    <<: *locked
+    image: artex-gateway/filter:local
+    profiles: [targets]
+    restart: "no"
+    command: ["python", "/app/targets.py"]
+    environment: {GPU_BASE_URL: "${GPU_BASE_URL}", HOST_IPS: "${HOST_IPS:-}"}
+    volumes: ["./net:/app:ro", "./targets.txt:/targets.txt:ro", "./run/net:/net"]
+    networks: [ui]
 
   # 沒有真 GPU 時用。.env 的 GPU_BASE_URL 指到它才會啟動
   mock-gpu:
@@ -152,5 +164,7 @@ networks:
 
 volumes:
   pgdata:
+  filter-data:
+  agentgateway-data:
   artex-data:
   artex-skills:

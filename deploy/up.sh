@@ -8,9 +8,11 @@ cd "$(dirname "$0")"
 umask 077
 rand() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
 
-AGW_VERSION=v1.8.1
-AGW_SHA256=69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191
-[ "$(uname -m)" = x86_64 ] || { echo "目前只支援 x86_64"; exit 1; }
+# macOS 內建的是 bash 3.2,也沒有 GNU 工具。這裡只用兩邊都有的寫法
+docker info >/dev/null 2>&1 || { echo "Docker 沒有在跑。請先啟動 Docker Desktop"; exit 1; }
+v=$(docker version --format '{{.Server.Version}}')
+[ "${v%%.*}" -ge 28 ] 2>/dev/null || { echo "Docker 版本是 ${v},需要 28 以上"; exit 1; }
+docker compose version >/dev/null 2>&1 || { echo "找不到 docker compose"; exit 1; }
 
 # ---- 設定 ----
 if [ ! -f .env ]; then
@@ -55,10 +57,8 @@ for k in GPU_BASE_URL GPU_MODEL ARTEX_SRC POSTGRES_PASSWORD ARTEX_KEY AGW_KEY UI
 done
 
 [ -f targets.txt ] || cp targets.example.txt targets.txt
-echo "測試目標:"
-python3 -I net/targets.py
-
-mkdir -p run/filter run/agentgateway rules
+chmod 644 targets.txt
+mkdir -p run/filter/data run/net rules
 [ -f rules/rules-artex.toml ] || cp ../rules-artex.toml rules/
 cat > run/filter/config.toml <<EOF
 # up.sh 產生,改 .env 才有效
@@ -112,29 +112,25 @@ EOF
 } > run/agentgateway.yaml
 
 # ---- 建置 ----
-AGW=../agentgateway/bin/agentgateway
-if ! echo "$AGW_SHA256  $AGW" | sha256sum -c --status 2>/dev/null; then
-  mkdir -p "$(dirname "$AGW")"
-  curl -fL -o "$AGW.new" "https://github.com/agentgateway/agentgateway/releases/download/$AGW_VERSION/agentgateway-linux-amd64"
-  echo "$AGW_SHA256  $AGW.new" | sha256sum -c
-  mv "$AGW.new" "$AGW"
-fi
-chmod 755 "$AGW"
-
 have() { docker image inspect "artex-gateway/$1:local" >/dev/null 2>&1; }
-if [ "${1:-}" = --rebuild ] || ! have artex; then
-  ./build-artex.sh "$ARTEX_SRC"
-fi
 docker compose build -q filter agentgateway guard   # 沒改過的話幾秒就好
+
+HOST_IPS=$( (hostname -I 2>/dev/null || ifconfig 2>/dev/null | awk '$1 == "inet" {print $2}') | tr '\n' ' ') || HOST_IPS=   # 查不到也沒關係,沒列在清單裡的本來就連不到
+export HOST_IPS
+echo "測試目標:"
+docker compose run --rm -T --no-deps targets 2>&1 | { grep -vE '^ *(Network|Container|Volume) |level=warning' || true; }
+[ "${PIPESTATUS[0]}" = 0 ] || exit 1
+
+if [ "${1:-}" = --rebuild ] || ! have artex; then
+  if [ ! -f "$ARTEX_SRC/Dockerfile" ]; then
+    echo "下載 Artex 原始碼到 $ARTEX_SRC"
+    git clone --depth 1 https://github.com/GGGCI/Artex.git "$ARTEX_SRC" || { echo "下載失敗。這是私人 repo,請先執行 gh auth login 和 gh auth setup-git"; exit 1; }
+  fi
+  bash ./build-artex.sh "$ARTEX_SRC"
+fi
 
 # ---- 啟動 ----
 case $GPU_BASE_URL in *//mock-gpu:*) export COMPOSE_PROFILES=mock ;; *) docker compose --profile mock rm -sf mock-gpu >/dev/null 2>&1 || true ;; esac
-# 每次請求的完整內容都會記在這裡,太大就換一個新的,只留一份舊的
-LOG=run/agentgateway/agentgateway.db
-if [ -f $LOG ] && [ "$(stat -c %s $LOG)" -gt 300000000 ]; then
-  docker compose stop agentgateway >/dev/null 2>&1
-  for x in "" -wal -shm; do rm -f "$LOG.old$x"; [ ! -f "$LOG$x" ] || mv "$LOG$x" "$LOG.old$x"; done
-fi
 # guard 停過的話,Artex 會留在沒有網路的舊環境裡,要一起重來
 if [ "$(docker inspect -f '{{.State.Health.Status}}' artex-gateway-guard-1 2>/dev/null)" != healthy ]; then
   docker compose rm -sf artex guard >/dev/null 2>&1 || true
@@ -144,26 +140,8 @@ docker compose restart -t 3 filter agentgateway >/dev/null 2>&1   # 讓 .env 和
 docker compose up -d --wait filter guard postgres >/dev/null 2>&1 || { echo "有服務啟動失敗:"; docker compose ps -a; docker compose logs --tail 5 guard filter postgres; exit 1; }
 
 # ---- 確認 Artex 繞不過 filter,才啟動 Artex ----
-port=$(mktemp)
-python3 -c '
-import socket, time
-s = socket.create_server(("0.0.0.0", 0)); print(s.getsockname()[1], flush=True); time.sleep(60)' > "$port" &
-listener=$!
-trap 'kill $listener 2>/dev/null; rm -f "$port"' EXIT
-for _ in $(seq 50); do [ -s "$port" ] && break; sleep 0.1; done
-PROBE=$(python3 -I - "$(cat "$port")" "$GPU_BASE_URL" "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(docker compose ps -q agentgateway)")" \
-  "$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' artex-gateway_target) $(hostname -I)" <<'EOF'
-import json, socket, sys
-from urllib.parse import urlsplit
-port, url, agw, host = sys.argv[1:]
-u, gpu = urlsplit(url), []
-if u.hostname != "mock-gpu":
-    p = u.port or (443 if u.scheme == "https" else 80)
-    gpu = sorted({(x[4][0], p) for x in socket.getaddrinfo(u.hostname, p, socket.AF_INET, socket.SOCK_STREAM)})
-print(json.dumps({"host_port": int(port), "agentgateway": agw.split(), "gpu": gpu, "host": [h for h in host.split() if ":" not in h]}))
-EOF
-)
-export PROBE
+AGW_IPS=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(docker compose ps -q agentgateway)")
+export AGW_IPS
 echo "檢查 Artex 能連到哪裡:"
 if ! docker compose run --rm -T --no-deps probe 2>/dev/null; then
   docker compose stop artex >/dev/null 2>&1 || true

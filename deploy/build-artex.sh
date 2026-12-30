@@ -4,7 +4,9 @@ set -euo pipefail
 SRC=$(cd "$1" && pwd)
 cd "$(dirname "$0")"
 umask 022
-free=$(df --output=avail -BM . | tail -1 | tr -dc 0-9)
+arch=$(docker version --format '{{.Server.Arch}}')   # amd64,或 M 系列 Mac 的 arm64
+export COPYFILE_DISABLE=1                           # macOS 的 tar 才不會多塞 ._ 開頭的檔案
+free=$(df -Pk . | awk 'NR == 2 {print int($4 / 1024)}')
 [ "$free" -ge 4500 ] || { echo "磁碟只剩 ${free} MB,建置 Artex 至少要 4500 MB"; exit 1; }
 B=$PWD/.build
 rm -rf "$B"; mkdir "$B"
@@ -25,7 +27,7 @@ mkdir -p "$B/server/webui"; rm -rf "$B/server/webui/dist"; cp -r "$B/web/out" "$
 rm -rf "$B/web" "$B/.npm"
 
 echo "== 2/3 後端"
-go_build='CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -tags embedui -o dist/amd64/artex ./cmd/artex'
+go_build='CGO_ENABLED=0 GOOS=linux GOARCH='$arch' go build -trimpath -ldflags "-s -w" -tags embedui -o dist/'$arch'/artex ./cmd/artex'
 if command -v go >/dev/null; then
   (cd "$B" && sh -c "$go_build")
 else
@@ -33,4 +35,4 @@ else
 fi
 
 echo "== 3/3 映像(含 Chromium、nmap,第一次要下載較久)"
-docker build --build-arg TARGETARCH=amd64 -t artex-gateway/artex:local "$B"
+docker build --build-arg TARGETARCH="$arch" -t artex-gateway/artex:local "$B"

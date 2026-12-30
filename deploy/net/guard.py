@@ -11,6 +11,7 @@ import sys
 import time
 
 FILE, READY = "/net/net.json", "/tmp/ready"
+iptables = "iptables"
 FILTER, DNS, PG = "172.31.253.11", "172.31.253.10", "172.31.253.19"
 
 
@@ -34,12 +35,22 @@ def run(*cmd, data=None):
     return subprocess.run(cmd, input=data, capture_output=True, text=True, check=True).stdout
 
 
+def restore(cmd, data):
+    try:
+        run(f"{cmd}-restore", "-w", data=data)
+        return cmd
+    except subprocess.CalledProcessError:  # 有些 Docker Desktop 的核心只支援舊版介面
+        run(f"{cmd}-legacy-restore", "-w", data=data)
+        return f"{cmd}-legacy"
+
+
 def apply():
     # iptables-restore 一次換掉整張表,換的時候沒有空窗。nat 表是 Docker 內建 DNS 在用,不能動
-    run("iptables-restore", "-w", data=rules(json.load(open(FILE))))
+    global iptables
+    iptables = restore("iptables", rules(json.load(open(FILE))))
     if os.path.exists("/proc/net/if_inet6"):
-        run("ip6tables-restore", "-w", data="*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n-A OUTPUT -o lo -j ACCEPT\n-A INPUT -i lo -j ACCEPT\nCOMMIT\n")
-    return run("iptables", "-w", "-S")
+        restore("ip6tables", "*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n-A OUTPUT -o lo -j ACCEPT\n-A INPUT -i lo -j ACCEPT\nCOMMIT\n")
+    return run(iptables, "-w", "-S")
 
 
 def blocked():
@@ -59,7 +70,7 @@ def main():
     stamp = os.stat(FILE).st_mtime_ns
     want = apply()
     while True:
-        if not blocked() or run("iptables", "-w", "-S") != want:
+        if not blocked() or run(iptables, "-w", "-S") != want:
             sys.exit("規則不對,停止。Artex 會失去網路")
         if not os.path.exists(READY):
             open(READY, "w").close()

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ner
-from .hosts import HostView
+from .hosts import HostView, generic
 
 # 全形 ASCII 轉半形。一對一轉換,所以比對到的位置可以直接用在原文上。
 HALF = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
@@ -46,6 +46,7 @@ class Rule:
     detector: ner.Ner | None = None
     hosts: bool = False
     allow: tuple = ()
+    keep: re.Pattern | None = None
 
     def find(self, text):
         if self.detector:
@@ -71,7 +72,7 @@ def parse_rules(raw):
     for i, r in enumerate(raw.get("rule", []), 1):
         name = r.get("name", "")
         where = f"第 {i} 條規則 {name}"
-        unknown = set(r) - {"name", "label", "action", "pattern", "terms", "check", "context", "detector", "allow"}
+        unknown = set(r) - {"name", "label", "action", "pattern", "terms", "check", "context", "detector", "allow", "keep"}
         if unknown:
             raise ValueError(f"{where}:不認得的欄位 {', '.join(sorted(unknown))}")
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,40}", name):
@@ -94,7 +95,10 @@ def parse_rules(raw):
                 allow = tuple(d.lower().strip(".") for d in r.get("allow", []))
                 if not all(allow):
                     raise ValueError(f"{where}:allow 不能有空字串")
-                rules.append(Rule(name, r.get("label", name), "mask", None, None, [], None, True, allow))
+                keep = r.get("keep", [])
+                if not isinstance(keep, list) or not all(isinstance(w, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", w) for w in keep):
+                    raise ValueError(f"{where}:keep 要是單字的清單,只能用英文字母和數字")
+                rules.append(Rule(name, r.get("label", name), "mask", None, None, [], None, True, allow, generic(keep)))
                 continue
             try:
                 model = ner.load(r["detector"])
@@ -102,8 +106,8 @@ def parse_rules(raw):
                 raise ValueError(f"{where}:模型載入失敗 {e}") from e
             rules.append(Rule(name, r.get("label", name), r["action"], None, None, [], model))
             continue
-        if "allow" in r:
-            raise ValueError(f"{where}:allow 只能搭配 detector = \"hosts\"")
+        if "allow" in r or "keep" in r:
+            raise ValueError(f"{where}:allow 和 keep 只能搭配 detector = \"hosts\"")
         if r.get("check") and r["check"] not in CHECKS:
             raise ValueError(f"{where}:沒有 {r['check']} 這個 check")
         try:
@@ -257,7 +261,7 @@ class Masker:
         norm = (prefix + text).translate(HALF)
         spans = []
         for rule in self.rules:
-            found = (self.vault.hosts.find(norm, rule.allow) if rule.hosts
+            found = (self.vault.hosts.find(norm, rule.allow, rule.keep) if rule.hosts
                      else [(*s, None) for s in rule.find(norm)])
             if rule.detector and rule.action == "mask":
                 found += [(*s, None) for s in self._known(rule, norm)]
